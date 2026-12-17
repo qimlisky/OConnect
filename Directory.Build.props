@@ -10,7 +10,7 @@
         major = 大版本（不兼容改动） 1.0.0 -> 2.0.0
       手动发版也可以直接改这一行。
     -->
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
 
     <!-- 信息版本只保留 X.Y.Z，不追加 +g<提交哈希> -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
