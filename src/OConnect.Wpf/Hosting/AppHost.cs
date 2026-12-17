@@ -129,6 +129,7 @@ public sealed class AppHost : IAsyncDisposable
             DataBusPort = DataBusListenPort,
             Odmf = Odmf,
             CastPermitted = addr => CastCapability.Supported && !IsAddressDenied(addr),
+            InboundDeviceApproval = ApproveInboundDeviceAsync,
         };
 
         DataBus = new OnetChannel(Log, _kscStore, DataBusListenPort)
@@ -138,6 +139,7 @@ public sealed class AppHost : IAsyncDisposable
             IsDataBusChannel = true,
             Odmf = Odmf,
             CastPermitted = addr => CastCapability.Supported && !IsAddressDenied(addr),
+            InboundDeviceApproval = ApproveInboundDeviceAsync,
         };
 
         OnetChannel.CastBus = DataBus;
@@ -160,12 +162,25 @@ public sealed class AppHost : IAsyncDisposable
             Onet = Onet,
             Odmf = Odmf,
             DataBus = DataBus,
+            // 连接方式：无感连接默认自动发现并列出设备，只自动连接已信任设备；
+            // 有感连接只在用户手动选择/输入 IP 时拨号。
+            AutoConnectEnabled = IsSenselessConnectionMode,
+            // 自动拨号前只放行已信任设备；未信任设备仅在设备列表展示，不主动拨号/弹框。
+            TrustedPeerCheck = IsTrustedPeerForAutoConnect,
+            // 首次连接（手动选择/输入 IP 触发的未信任设备）先在电脑端确认设备身份。
+            OutboundDeviceApproval = ApproveOutboundDeviceAsync,
+            // 无感连接按信任状态动态选 linkType：首次/未信任 WLAN 让手机确认，已信任 USB(3) 免弹。
+            OutboundLinkTypeResolver = ResolveOutboundLinkType,
         };
+        Settings.Changed += (_, _) => ApplyConnectionModeSetting();
 
         // 手机的拨号失败要通过 discovery 的退避记账，否则会无限重拨。
         Onet.ActiveDialTimeout += Discovery.OnActiveDialTimeout;
         Onet.ConnectRejected += Discovery.OnConnectRejected;
         Onet.InteractAccepted += Discovery.OnInteractAccepted;
+        // 信任必须双方确认且连接成功：拨号超时/被拒绝时清掉“待写入”的信任候选。
+        Onet.ActiveDialTimeout += ClearPendingOutboundTrust;
+        Onet.ConnectRejected += ClearPendingOutboundTrust;
 
         // 首次连接确认（WinUI 同口径）：interact accept 才算连接真建立，这时才问一次
         // 「允许连接吗」；允许 = 连接许可，剪贴板/通知/投屏一并向它开放。
@@ -806,6 +821,311 @@ public sealed class AppHost : IAsyncDisposable
 
     private readonly HashSet<string> _connectApprovalsInFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _connectApprovalGate = new();
+    private readonly Dictionary<string, Task<bool>> _inboundApprovalTasks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _inboundApprovalAddresses = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>true = 无感连接（默认，自动发现并列出设备，只自动连接已信任设备）；false = 有感连接（仅手动选择设备/输入 IP）。</summary>
+    private bool IsSenselessConnectionMode =>
+        !string.Equals(Settings.Current.ConnectionMode, ConnectionModes.Manual, StringComparison.OrdinalIgnoreCase);
+
+    private void ApplyConnectionModeSetting()
+    {
+        var auto = IsSenselessConnectionMode;
+        if (Discovery.AutoConnectEnabled == auto)
+        {
+            return;
+        }
+
+        Discovery.AutoConnectEnabled = auto;
+        Log.Info("Device", auto
+            ? "连接方式已切换为「无感连接」：自动发现并列出设备，只自动连接已信任设备（首次请在设备页手动选择并确认信任）"
+            : "连接方式已切换为「有感连接」：不再自动拨号，请在设备页手动选择或输入 IP 连接");
+    }
+
+    /// <summary>
+    /// 信任表判断：必须是「deviceId + 当前地址」同时命中且已信任。
+    /// 只认 deviceId 的话，知道已信任手机 deviceId 的设备换个地址就能绕过确认。
+    /// </summary>
+    private bool IsTrustedPeer(string? deviceId, string address)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(address))
+        {
+            return false;
+        }
+
+        var key = TrustedDeviceStore.BuildKey(deviceId, address);
+        if (key is null)
+        {
+            return false;
+        }
+
+        var known = Trusted.Get(key);
+        return known?.IsTrusted == true
+               && PeerAddress.Same(known.Address, address);
+    }
+
+    /// <summary>
+    /// 自动拨号信任判断（发现层调用）：未信任设备只留在列表，不自动连接。
+    /// 与 <see cref="ResolveOutboundLinkType"/> 共用同一套 deviceId 归一化 + 地址匹配口径。
+    /// </summary>
+    private bool IsTrustedPeerForAutoConnect(string rawAddress, string? reportedDeviceId)
+    {
+        var address = PeerAddress.Normalize(rawAddress);
+        var device = Devices.FindByAddress(address);
+        var deviceId = ExtractPdid(reportedDeviceId) ?? ExtractPdid(device?.Id);
+        return IsTrustedPeer(deviceId, address);
+    }
+
+    /// <summary>
+    /// 无感主动拨号的 linkType 策略：
+    /// 仅「无感模式 + 信任表 deviceId/地址同时命中」时返回 USB(3)，复用手机 linkType==USB 直接 ACCEPT
+    /// 的兼容分支以免手机弹框；未信任/首次连接返回 WLAN(1)，让手机按正常流程确认。
+    /// 调用发生在首次确认之前，所以「允许并记住」的第一次拨号仍是 WLAN。
+    /// </summary>
+    private int ResolveOutboundLinkType(string rawAddress, string? reportedDeviceId)
+    {
+        if (!OnetCodec.TrustedPeerUsbLinkTypeEnabled)
+        {
+            return OnetCodec.ScpLinkTypeWlan;
+        }
+
+        return IsTrustedPeerForAutoConnect(rawAddress, reportedDeviceId)
+            ? OnetCodec.ScpLinkTypeUsb
+            : OnetCodec.ScpLinkTypeWlan;
+    }
+
+    /// <summary>
+    /// 无感连接：PC 主动拨号前的电脑端确认 / 信任判断。
+    /// 已信任且地址一致 → 直接放行不弹框；未信任 → 弹首次连接确认（IP/型号/设备码）；
+    /// 拒绝过的地址 → 直接拒绝不再弹。有感连接（manual）不会进到这里。
+    /// </summary>
+    private Task<bool> ApproveOutboundDeviceAsync(string rawAddress, string? reportedDeviceId)
+    {
+        var address = PeerAddress.Normalize(rawAddress);
+        var device = Devices.FindByAddress(address);
+        var deviceId = ExtractPdid(reportedDeviceId) ?? ExtractPdid(device?.Id);
+        if (deviceId is null)
+        {
+            Log.Debug("Trust", $"自动连接 {address} 拿不到稳定设备 id，暂不自动确认/拨号");
+            return Task.FromResult(false);
+        }
+
+        var key = TrustedDeviceStore.BuildKey(deviceId, address);
+        if (key is null)
+        {
+            return Task.FromResult(false);
+        }
+
+        if (IsTrustedPeer(deviceId, address))
+        {
+            Log.Debug("Trust", $"无感连接：{address}（key={key}）已信任且地址一致，直接拨号");
+            return Task.FromResult(true);
+        }
+
+        if (IsAddressDenied(address))
+        {
+            return Task.FromResult(false);
+        }
+
+        return ApproveOutboundDeviceCoreAsync(key, deviceId, address, device);
+    }
+
+    private async Task<bool> ApproveOutboundDeviceCoreAsync(
+        string key,
+        string deviceId,
+        string address,
+        DeviceInfo? device)
+    {
+        try
+        {
+            var name = FirstNonBlank(device?.DisplayName, address)!;
+            var model = device?.Model;
+            var protocolId = device?.Id ?? $"scp-{deviceId}";
+            var identity = Identities.Observe(protocolId, model, name, address);
+
+            Log.Info("Trust", $"首次连接手机：{name} @ {address}（key={key}"
+                              + (identity is null ? "，无稳定身份" : $"，设备码 {identity.Token}")
+                              + "）—— 弹电脑端首次连接确认");
+
+            var result = await Views.ConnectApprovalWindow.AskAsync(
+                name,
+                address,
+                Settings.Current.CastApprovalTimeoutSeconds,
+                identity?.Summary,
+                model).ConfigureAwait(false);
+
+            if (!result.Allowed)
+            {
+                _deniedAddresses.Add(address);
+                ClearPendingOutboundTrust(address);
+                Log.Warn("Trust", $"用户拒绝了连接 {name} @ {address} —— 不拨号");
+                return false;
+            }
+
+            _deniedAddresses.Remove(address);
+            if (result.TrustDevice)
+            {
+                // 电脑端已选“允许并记住”，但此时手机还没接受，连接也没成功：
+                // 先记为待确认信任候选，等收到手机 interact accept（连接成功）后再写入信任表。
+                // 手机拒绝/超时/拨号失败都会清掉候选，避免“电脑单方面信任”。
+                lock (_connectApprovalGate)
+                {
+                    _pendingOutboundTrust[address] = new PendingOutboundTrust(
+                        key, deviceId, name, address, identity?.Token, DateTimeOffset.Now);
+                }
+
+                Trusted.NoteSeen(key, deviceId, name, address, identity?.Token);
+                Log.Info("Trust", $"已允许连接 {name} @ {address}"
+                                  + (identity is null ? string.Empty : $"（设备码 {identity.Token}）")
+                                  + "（已选择记住：待手机端接受且连接成功后写入信任表）");
+            }
+            else
+            {
+                ClearPendingOutboundTrust(address);
+                Trusted.NoteSeen(key, deviceId, name, address, identity?.Token);
+                Log.Info("Trust", $"已允许连接 {name} @ {address}"
+                                  + (identity is null ? string.Empty : $"（设备码 {identity.Token}）")
+                                  + "（只这一次）");
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Exception("Trust", ex, $"无感连接电脑端确认失败（{address}）");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 入站配对确认（由 OnetChannel 在回发 KSC 前调用）。
+    /// 已信任的手机直接放行；陌生设备弹一次确认框，拒绝过的地址不再重复弹。
+    /// </summary>
+    private async Task<bool> ApproveInboundDeviceAsync(OnetChannel.InboundApprovalContext context)
+    {
+        var deviceId = context.DeviceId;
+        // 双栈 socket 上报的地址可能是 ::ffff:a.b.c.d，归一化成 IPv4 再比、再写盘。
+        var address = PeerAddress.Normalize(context.Address);
+        var key = TrustedDeviceStore.BuildKey(deviceId, address);
+        if (key is null)
+        {
+            Log.Warn("Trust", $"入站配对：拿不到信任键（deviceId 为空，来源 {address}），按拒绝处理");
+            return false;
+        }
+
+        // 信任记录必须同时匹配 deviceId 和设备地址才直接放行：deviceId 在握手阶段是自称的，
+        // 只核对 deviceId 的话，知道已信任手机 deviceId 的设备换个地址就能绕过确认框。
+        var known = Trusted.Get(key);
+        if (known?.IsTrusted == true
+            && PeerAddress.Same(known.Address, address))
+        {
+            return true;
+        }
+
+        if (IsAddressDenied(address))
+        {
+            return false;
+        }
+
+        Task<bool> task;
+        lock (_connectApprovalGate)
+        {
+            if (_inboundApprovalTasks.TryGetValue(key, out var running))
+            {
+                task = running;
+            }
+            else
+            {
+                // 同一地址已有别的设备在等确认：多半是刷不同 deviceId 弹窗，直接拒绝。
+                if (_inboundApprovalAddresses.TryGetValue(address, out var pendingKey)
+                    && !string.Equals(pendingKey, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                task = ApproveInboundDeviceCoreAsync(key, deviceId, address, context.DeviceName, context.ModelId);
+                _inboundApprovalTasks[key] = task;
+                _inboundApprovalAddresses[address] = key;
+            }
+        }
+
+        try
+        {
+            return await task.ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_connectApprovalGate)
+            {
+                if (_inboundApprovalTasks.TryGetValue(key, out var current) && ReferenceEquals(current, task))
+                {
+                    _inboundApprovalTasks.Remove(key);
+                    if (_inboundApprovalAddresses.TryGetValue(address, out var pendingKey)
+                        && string.Equals(pendingKey, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _inboundApprovalAddresses.Remove(address);
+                    }
+                }
+            }
+        }
+    }
+
+    private async Task<bool> ApproveInboundDeviceCoreAsync(
+        string key,
+        string deviceId,
+        string address,
+        string? reportedName,
+        string? reportedModel)
+    {
+        try
+        {
+            var device = Devices.FindByAddress(address);
+            var name = FirstNonBlank(reportedName, device?.DisplayName, address)!;
+            var model = FirstNonBlank(reportedModel, device?.Model);
+            // 设备库里还没有这台机器的记录时，用入站 SyncSecure 自报的 PDID 当协议 id，
+            // 这样确认框里的设备码对同一台手机是稳定的，方便用户核对。
+            var protocolId = device?.Id ?? $"scp-{deviceId}";
+            var identity = Identities.Observe(protocolId, model, name, address);
+            var identityLine = identity?.Summary;
+
+            Log.Info("Trust", $"陌生设备请求入站配对：{name} @ {address}（key={key}"
+                              + (identity is null ? "，无稳定身份" : $"，设备码 {identity.Token}") + "）—— 弹首次连接确认");
+
+            var result = await Views.ConnectApprovalWindow.AskAsync(
+                name,
+                address,
+                Settings.Current.CastApprovalTimeoutSeconds,
+                identityLine,
+                model).ConfigureAwait(false);
+
+            if (!result.Allowed)
+            {
+                _deniedAddresses.Add(address);
+                Log.Warn("Trust", $"用户拒绝了 {name} @ {address} 的入站配对 —— 不下发 KSC");
+                return false;
+            }
+
+            _deniedAddresses.Remove(address);
+            if (result.TrustDevice)
+            {
+                Trusted.Trust(key, deviceId, name, address, identity?.Token);
+            }
+            else
+            {
+                Trusted.NoteSeen(key, deviceId, name, address, identity?.Token);
+            }
+
+            Log.Info("Trust", $"已允许 {name} @ {address} 入站配对"
+                              + (identity is null ? string.Empty : $"（设备码 {identity.Token}）")
+                              + (result.TrustDevice ? "（已记住：以后不再询问）" : "（只这一次）"));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Exception("Trust", ex, $"入站配对确认失败（{address}）");
+            return false;
+        }
+    }
 
     /// <summary>用户当场拒绝过的地址：投屏直接回绝，不再重复弹框（和 WinUI NoteDeviceDenied 同义）。</summary>
     private readonly HashSet<string> _deniedAddresses = new(StringComparer.OrdinalIgnoreCase);
@@ -813,15 +1133,82 @@ public sealed class AppHost : IAsyncDisposable
     private bool IsAddressDenied(string? address)
         => !string.IsNullOrEmpty(address) && _deniedAddresses.Contains(address);
 
-    private void OnInteractAcceptedForTrust(string address)
+    /// <summary>
+    /// 电脑端已选“允许并记住”、但手机端还没接受（interact accept）的信任候选。
+    /// 只有连接成功（收到手机端 accept）才真正写入信任表。
+    /// </summary>
+    private sealed record PendingOutboundTrust(
+        string Key,
+        string DeviceId,
+        string Name,
+        string Address,
+        string? IdentityToken,
+        DateTimeOffset At);
+
+    private readonly Dictionary<string, PendingOutboundTrust> _pendingOutboundTrust =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private void ClearPendingOutboundTrust(string rawAddress)
     {
-        if (string.IsNullOrWhiteSpace(address))
+        if (string.IsNullOrWhiteSpace(rawAddress))
         {
             return;
         }
 
-        // 事件在 socket 读循环里抛，绝不能在这里建窗口
-        _ = Task.Run(() => AskConnectApprovalAsync(address));
+        var address = PeerAddress.Normalize(rawAddress);
+        lock (_connectApprovalGate)
+        {
+            _pendingOutboundTrust.Remove(address);
+        }
+    }
+
+    private static string? FirstNonBlank(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value.Trim();
+            }
+        }
+
+        return null;
+    }
+
+    private void OnInteractAcceptedForTrust(string rawAddress)
+    {
+        if (string.IsNullOrWhiteSpace(rawAddress))
+        {
+            return;
+        }
+
+        var address = PeerAddress.Normalize(rawAddress);
+        PendingOutboundTrust? pending = null;
+        lock (_connectApprovalGate)
+        {
+            if (_pendingOutboundTrust.TryGetValue(address, out var candidate))
+            {
+                _pendingOutboundTrust.Remove(address);
+                // 超过 5 分钟的候选视为过期（例如中途程序卡顿/重连换了流程），不补写信任。
+                if (DateTimeOffset.Now - candidate.At <= TimeSpan.FromMinutes(5))
+                {
+                    pending = candidate;
+                }
+            }
+        }
+
+        if (pending is null)
+        {
+            // 事件在 socket 读循环里抛，这里只记日志。
+            // 没有待写入信任项时（例如“只这一次”/有感手动连接），手机 accept 不会升级成长期信任。
+            Log.Debug("Trust", $"手机端已接受连接 @ {address}（无待写入的信任项）");
+            return;
+        }
+
+        // 双方都确认且连接真正成功：电脑端此前选了“允许并记住”，手机端也回了 accept。
+        Trusted.Trust(pending.Key, pending.DeviceId, pending.Name, pending.Address, pending.IdentityToken);
+        Log.Info("Trust", $"连接成功（手机端已接受）：{pending.Name} @ {pending.Address}"
+                          + " —— 电脑端已选择记住，写入信任表");
     }
 
     private async Task AskConnectApprovalAsync(string address)
@@ -1167,6 +1554,10 @@ public sealed class AppHost : IAsyncDisposable
         Discovery.ResumeAutoConnect(address);
         Onet.AllowPeer(address);
         DataBus.AllowPeer(address);
+        // 用户明确点了「连接」/手动输入 IP：清掉此前拒绝留下的拦截，允许重新确认和投屏。
+        var ip = PeerAddress.Normalize(address);
+        _deniedAddresses.Remove(ip);
+        _deniedAddresses.Remove(address);
     }
 
     /// <summary>
@@ -1523,7 +1914,9 @@ public sealed class AppHost : IAsyncDisposable
         }
 
         OConnect.Wpf.Views.NoticeToastWindow.Show(
-            title, body, Settings.Current.NoticeToastSeconds, icon, appName, backdrop);
+            title, body, Settings.Current.NoticeToastSeconds, icon, appName, backdrop,
+            Settings.Current.NoticeToastAutoHeightBeta,
+            Settings.Current.NoticeToastMaxHeight);
         Log.Info("Notice", $"[NOTICE] 自绘浮层：{appName} / {title}（背景 {backdrop:0.##}）");
     }
 
@@ -1761,15 +2154,15 @@ public sealed class AppHost : IAsyncDisposable
         {
             // 局域网 HTTP 是这套里唯一没有身份校验的入口：0.0.0.0 监听、
             // 谁都能浏览/下载/上传共享目录、读写剪贴板、读通知。
-            // 所以默认不监听；用户明确打开「允许局域网内其它设备访问」才起。
-            if (Settings.Current.AllowLanAccess)
+            // 现已由 LanLinkService.FeatureEnabled 整体停用，不论设置里以前是否开过都不监听。
+            if (LanLinkService.FeatureEnabled && Settings.Current.AllowLanAccess)
             {
                 Lan.Start();
                 Log.Info("Lan", $"局域网服务已启动 · 端口 {Lan.Port} · {Lan.PrimaryUrl}（无密码，仅限可信网络）");
             }
             else
             {
-                Log.Info("Lan", "按设置不启动局域网 HTTP 服务（未监听端口，只有本机功能可用）");
+                Log.Info("Lan", "局域网 HTTP 功能已停用：未监听端口（手机连接与文件传输不受影响）");
             }
         }
         catch (Exception ex)

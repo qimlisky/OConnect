@@ -149,16 +149,11 @@
                                     <TextBlock x:Name="SettingsLabel" Text="设置" FontSize="14" VerticalAlignment="Center" />
                                 </StackPanel>
                             </RadioButton>
-                            <TextBlock x:Name="VersionText"
-                                       Text="WPF · 0.2"
-                                       Style="{StaticResource Caption}"
-                                       FontSize="11"
-                                       Margin="16,6,12,14" />
-                        </StackPanel>
+                            </StackPanel>
                     </Grid>
                 </Border>
 
-                <ContentControl x:Name="ContentHost" Grid.Column="1" Margin="28,20,28,16" />
+                <ContentControl x:Name="ContentHost" Grid.Column="1" Margin="12,20,28,16" />
             </Grid>
         </Grid>
     </Border>

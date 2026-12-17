@@ -34,6 +34,24 @@ public partial class NoticeToastWindow : Window
     /// <summary>极长内容的兜底高度（DIP）。到顶就靠 TextTrimming 省略，窗口不会再长。</summary>
     private const double MaxToastHeight = 420;
 
+    /// <summary>Beta 内容高度自适应的可调最高高度范围（DIP）。</summary>
+    private const int MinBetaMaxHeight = 140;
+    private const int MaxBetaMaxHeight = 600;
+    private const int DefaultBetaMaxHeight = 240;
+
+    /// <summary>
+    /// 卡片里除标题/正文外的固定纵向占用（DIP）：
+    /// 根 Grid 上下 Margin 8+8=16、Card 上下 Padding 11+11=22、边框 1+1=2、
+    /// 顶行（按钮高 20 + 下边距 7）=27。
+    /// </summary>
+    private const double BetaChromeHeight = 67;
+
+    /// <summary>Beta 内容高度自适应是否开启（设置里手动开）。</summary>
+    private bool _autoHeightBeta;
+
+    /// <summary>Beta 内容高度自适应时的窗口最高高度（DIP）。</summary>
+    private int _maxHeight = DefaultBetaMaxHeight;
+
     public NoticeToastWindow()
     {
         InitializeComponent();
@@ -99,7 +117,8 @@ public partial class NoticeToastWindow : Window
     /// 只改卡片底色和描边，不动文字，所以透明度再低也读得清。
     /// </param>
     public static void Show(
-        string title, string body, int seconds, byte[]? icon = null, string? app = null, double backdrop = 1.0)
+        string title, string body, int seconds, byte[]? icon = null, string? app = null, double backdrop = 1.0,
+        bool autoHeightBeta = false, int maxHeight = DefaultBetaMaxHeight)
     {
         if (_current is null || _current._disposed)
         {
@@ -107,6 +126,8 @@ public partial class NoticeToastWindow : Window
         }
 
         _current._isPreview = false;
+        _current._autoHeightBeta = autoHeightBeta;
+        _current._maxHeight = Math.Clamp(maxHeight, MinBetaMaxHeight, MaxBetaMaxHeight);
         _current.ApplyBackdrop(backdrop);
         _current.Enqueue(title, body, seconds, icon, app);
     }
@@ -115,7 +136,8 @@ public partial class NoticeToastWindow : Window
     /// 设置页调样式时的预览：**在通知真正弹出的位置**（右下角）弹一条样例，
     /// 用的是当前的不透明度，所以调滑杆能立刻看到最终效果（#451）。
     /// </summary>
-    public static void Preview(double backdrop, int seconds = 4)
+    public static void Preview(
+        double backdrop, int seconds = 4, bool autoHeightBeta = false, int maxHeight = DefaultBetaMaxHeight)
     {
         if (_current is null || _current._disposed)
         {
@@ -123,10 +145,18 @@ public partial class NoticeToastWindow : Window
         }
 
         _current._isPreview = true;
+        _current._autoHeightBeta = autoHeightBeta;
+        _current._maxHeight = Math.Clamp(maxHeight, MinBetaMaxHeight, MaxBetaMaxHeight);
         _current.ApplyBackdrop(backdrop);
+
+        // Beta 自适应高度开启时用较长样例，能直接看出卡片随内容变高、到上限后省略的效果。
+        var sampleBody = autoHeightBeta
+            ? "真实通知就在这个位置弹出，这是当前样式；调透明度可以马上看到变化。\n\n（Beta 高度自适应预览）这是一段较长的示例正文，用来演示通知卡片会随内容自动变高，但最高不会超过下面设置的上限；超过上限的部分会自动省略。"
+            : "真实通知就在这个位置弹出，这是当前样式；调透明度可以马上看到变化。";
+
         _current.Enqueue(
             "通知预览",
-            "真实通知就在这个位置弹出，这是当前样式；调透明度可以马上看到变化。",
+            sampleBody,
             Math.Clamp(seconds, 2, 10),
             null,
             "OConnect");
@@ -282,11 +312,38 @@ public partial class NoticeToastWindow : Window
             available = 160;
         }
 
+        // 标题上限始终保留 2 行；正文在常规模式下仍是 5 行，Beta 模式下按剩余高度自动放宽。
+        TitleText.MaxHeight = TitleMaxLines * TitleLineHeight;
+
+        double cap;
+        if (_autoHeightBeta)
+        {
+            cap = Math.Clamp(_maxHeight, MinBetaMaxHeight, MaxBetaMaxHeight);
+
+            // Card 内文本可用宽度：减去边框左右 2 与 Padding 左右 28。
+            var textWidth = Math.Max(80, available - 30);
+            double titleHeight = 0;
+            if (TitleText.Visibility == Visibility.Visible)
+            {
+                TitleText.Measure(new Size(textWidth, double.PositiveInfinity));
+                titleHeight = Math.Min(TitleText.DesiredSize.Height, TitleMaxLines * TitleLineHeight);
+            }
+
+            var gap = titleHeight > 0 && BodyText.Visibility == Visibility.Visible ? 3 : 0;
+            var bodyBudget = cap - BetaChromeHeight - titleHeight - gap;
+            BodyText.MaxHeight = Math.Max(BodyLineHeight, bodyBudget);
+        }
+        else
+        {
+            cap = MaxToastHeight;
+            BodyText.MaxHeight = BodyMaxLines * BodyLineHeight;
+        }
+
         Card.Measure(new Size(available, double.PositiveInfinity));
         var target = Math.Ceiling(Card.DesiredSize.Height) + margin.Top + margin.Bottom;
 
-        // 兜底：极短/极长都不让窗口变成一条缝或占满右半屏
-        target = Math.Clamp(target, 64, MaxToastHeight);
+        // 兜底：极短/极长都不让窗口变成一条缝或占满右半屏；Beta 模式上限由设置控制
+        target = Math.Clamp(target, 64, cap);
         if (Math.Abs(Height - target) > 0.5)
         {
             Height = target;

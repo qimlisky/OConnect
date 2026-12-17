@@ -61,6 +61,36 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     /// </summary>
     private readonly ConcurrentDictionary<string, DateTimeOffset> _rejectedUntil = new();
 
+    /// <summary>
+    /// 自动连接开关：无感连接 = true（默认）；有感连接 = false，只在设备页由用户手动点「连接」
+    /// 或手动输入 IP 时才拨号。由 AppHost 按 Settings.Current.ConnectionMode 同步。
+    /// </summary>
+    public bool AutoConnectEnabled { get; set; } = true;
+
+    /// <summary>
+    /// 首次连接前向用户确认 / 查询信任：
+    /// 参数 (address, deviceId)，返回 true 才允许拨号。已信任设备由 AppHost 直接放行不弹框；
+    /// 未信任设备由电脑端弹首次连接确认（自动拨号路径已先由 TrustedPeerCheck 拦截，
+    /// 这里实际覆盖用户手动选择设备/手动输入 IP 的首次连接）。未设置时按放行处理（向后兼容）。
+    /// </summary>
+    public Func<string, string?, Task<bool>>? OutboundDeviceApproval { get; set; }
+
+    /// <summary>
+    /// 自动拨号前的信任判断：参数 (address, deviceId)，返回 true 才允许自动连接。
+    /// 未信任设备只留在设备列表里，不再自动拨号/自动弹电脑端确认框；由用户手动选择设备后
+    /// 再走 <see cref="OutboundDeviceApproval"/> 的首次确认流程并写入信任。
+    /// 只作用于自动拨号（manual=false），用户手动连接不受影响。
+    /// </summary>
+    public Func<string, string?, bool>? TrustedPeerCheck { get; set; }
+
+    /// <summary>
+    /// 按「本次拨号前是否已信任」决定本次 sync 声明的 linkType：
+    /// 已信任 → USB(3) 命中手机免弹分支；未信任/首次 → WLAN(1) 走手机正常确认。
+    /// 在首次确认回调**之前**取值，避免「允许并记住」刚写入的信任影响本次拨号。
+    /// 有感连接（manual）不调用，始终走默认 WLAN。
+    /// </summary>
+    public Func<string, string?, int>? OutboundLinkTypeResolver { get; set; }
+
     /// <summary>同一时刻只拨一条（10152 上一条就够，多了手机侧会互相顶）。</summary>
     private int _connecting;
 
@@ -91,7 +121,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     public Func<bool>? AutoConnectGate { get; set; }
 
     /// <summary>被初始化闸门挡下的拨号目标（最后一个；多台设备时也只补最近这台）。</summary>
-    private (string Address, int Port, string? DeviceId, string? Reason)? _deferredConnect;
+    private (string Address, int Port, string? DeviceId, string? Reason, bool Manual)? _deferredConnect;
 
     /// <summary><see cref="_deferredConnect"/> 在读循环线程和 UI 线程都有读写。</summary>
     private readonly object _deferredGate = new();
@@ -140,7 +170,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     /// <summary>初始化完成时补一次被闸住的拨号（幂等，没有待拨目标就什么都不做）。</summary>
     public void KickDeferredConnect()
     {
-        (string Address, int Port, string? DeviceId, string? Reason)? deferred;
+        (string Address, int Port, string? DeviceId, string? Reason, bool Manual)? deferred;
 
         lock (_deferredGate)
         {
@@ -155,7 +185,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         }
 
         _log.Info("Discovery", $"初始化完成 —— 补发初始化期间压住的拨号 {target.Address}:{target.Port}");
-        KickAutoConnect(target.Address, target.Port, target.DeviceId, target.Reason);
+        KickAutoConnect(target.Address, target.Port, target.DeviceId, target.Reason, target.Manual);
     }
 
     /// <summary>
@@ -196,7 +226,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _nextConnectAt.TryRemove(device.Address, out _);
 
         _log.Info("Discovery", $"立刻重拨 {device.Address}:{device.Port}（{reason ?? "会话重建"}）");
-        KickAutoConnect(device.Address, device.Port, device.Id, reason ?? "会话重建");
+        KickAutoConnect(device.Address, device.Port, device.Id, reason ?? "会话重建", manual: true);
     }
 
     private MdnsListener? _mdns;
@@ -663,6 +693,9 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             _log.Debug("Discovery", line);
         }
 
+        // 先登记再进入自动连接：电脑端首次确认框要能按地址拿到设备名、型号、设备码。
+        Register(device);
+
         // 记住手机的地址：跨网段时组播永远收不到它，下次启动直接单播问这个 IP 最快。
         if (observation.DeviceType == 8)
         {
@@ -692,11 +725,11 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             //   _connecting 标志，紧接着那次「清过退避的」拨号反而被挡掉，等于白清。
             if (!observation.RawMessage.StartsWith("SENSELESS-ACK", StringComparison.OrdinalIgnoreCase))
             {
+                // 是否自动拨号（有感连接模式下 AutoConnectEnabled=false 会在这里被拦掉）；
+                // 无感连接下未信任设备会在拨号前由电脑端弹首次确认。
                 KickAutoConnect(observation.Address, observation.DataPort, observation.DeviceId);
             }
         }
-
-        Register(device);
     }
 
     /// <summary>
@@ -742,15 +775,45 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _log.Info("Discovery", $"SENSELESS-ACK（{address}）—— 已清拨号退避"
                                + (fails > 0 ? $"（原失败计数 {fails}）" : string.Empty));
 
+        // 无感连接模式下照常由 PC 主动拨号（手机端不支持主动回连），有感连接模式下会被开关拦掉。
         KickAutoConnect(address, observation.DataPort, observation.DeviceId, "SENSELESS-ACK");
     }
 
     /// <summary>踢一次主动连接（不阻塞发现线程）。</summary>
-    private void KickAutoConnect(string address, int port, string? deviceId = null, string? reason = null)
+    private void KickAutoConnect(string address, int port, string? deviceId = null, string? reason = null, bool manual = false)
     {
         if (Onet is null)
         {
             return;
+        }
+
+        // 有感连接模式：只允许用户在设备页手动点「连接」/手动输入 IP 触发的拨号。
+        if (!manual && !AutoConnectEnabled)
+        {
+            _log.Debug("Discovery", $"跳过自动拨号 {address}:{port} —— 当前为有感连接模式，仅接受手动连接");
+            return;
+        }
+
+        // 无感连接只自动拨已信任设备：未信任设备只展示在设备列表里，
+        // 由用户手动选择后走首次确认并写入信任，避免陌生设备触发自动拨号/弹窗。
+        if (!manual && TrustedPeerCheck is { } trustedCheck)
+        {
+            bool trusted;
+            try
+            {
+                trusted = trustedCheck(address, deviceId);
+            }
+            catch (Exception ex)
+            {
+                trusted = false;
+                _log.Debug("Discovery", $"信任判断异常（{address}），按未信任处理：{ex.GetType().Name}: {ex.Message}");
+            }
+
+            if (!trusted)
+            {
+                _log.Debug("Discovery", $"跳过自动拨号 {address}:{port} —— 未信任设备只列出设备列表，不主动连接");
+                return;
+            }
         }
 
         // [!!!] 绝不拨本机自己（2026-11-04 定案）。
@@ -809,7 +872,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             {
                 lock (_deferredGate)
                 {
-                    _deferredConnect = (address, port, deviceId, reason);
+                    _deferredConnect = (address, port, deviceId, reason, manual);
                 }
 
                 if (!_gateLogged)
@@ -823,7 +886,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             }
         }
 
-        _ = Task.Run(() => AutoConnectAsync(address, port, deviceId, reason));
+        _ = Task.Run(() => AutoConnectAsync(address, port, deviceId, reason, manual));
     }
 
     /// <summary>
@@ -841,7 +904,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     ///
     /// 被节流挡住的写 Debug：扫描每 20~30s 一轮，每轮都 Info 会把日志刷满，而它不是信息。
     /// </summary>
-    private async Task AutoConnectAsync(string address, int port, string? deviceId = null, string? reason = null)
+    private async Task AutoConnectAsync(string address, int port, string? deviceId = null, string? reason = null, bool manual = false)
     {
         var onet = Onet;
         if (onet is null)
@@ -880,10 +943,51 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
 
         try
         {
+            // 先按「本次拨号前」的信任状态决定 linkType，再走电脑端确认：
+            // 首次「允许并记住」虽然马上写信任，但这一次仍按未信任 → WLAN 让手机正常确认；
+            // 下次自动重连才切 USB(3) 命中手机免弹分支。有感连接（manual）始终用默认 WLAN。
+            var linkType = -1;
+            if (!manual && OutboundLinkTypeResolver is { } resolveLinkType)
+            {
+                try
+                {
+                    linkType = resolveLinkType(address, deviceId);
+                }
+                catch (Exception ex)
+                {
+                    _log.Debug("Discovery", $"解析本次 linkType 异常（{address}），回落默认：{ex.GetType().Name}");
+                    linkType = -1;
+                }
+            }
+
+            // 首次连接确认：
+            // - 自动拨号此前已由 TrustedPeerCheck 拦住未信任设备，到这里必然已信任，回调直接放行；
+            // - 手动连接（用户点设备/输入 IP）未信任时弹电脑端首次确认，允许并记住后写入信任。
+            if (OutboundDeviceApproval is { } approval)
+            {
+                bool allowed;
+                try
+                {
+                    allowed = await approval(address, deviceId).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn("Discovery", $"电脑端首次确认异常（{address}），本次不拨号：{ex.GetType().Name}: {ex.Message}");
+                    return;
+                }
+
+                if (!allowed)
+                {
+                    _log.Debug("Discovery", $"电脑端未允许 {address}，跳过主动拨号");
+                    return;
+                }
+            }
+
             _log.Info("Discovery", $"主动连接手机 {address}:{port}"
+                                   + (linkType >= 0 ? $"（声明 linkType={linkType}）" : string.Empty)
                                    + (string.IsNullOrEmpty(reason) ? "（手机不会自己连过来，官方也是 PC 拨）"
                                                                   : $"（触发：{reason}）"));
-            var ok = await onet.ConnectPeerAsync(address, port, deviceId).ConfigureAwait(false);
+            var ok = await onet.ConnectPeerAsync(address, port, deviceId, linkType: linkType).ConfigureAwait(false);
 
             if (ok)
             {

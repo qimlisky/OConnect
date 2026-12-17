@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -861,8 +862,7 @@ public sealed class OShareTransferClient
     private async Task<byte[]> HttpDownloadToMemoryAsync(
         string url, OShareTransferItem item, long maxBytes, Action<long, long>? progress, CancellationToken ct)
     {
-        using var response = await DownloadHttp
-            .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
+        using var response = await DownloadHttpFor(url).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
             .ConfigureAwait(false);
 
         _log.Info("Transfer", $"[Preview] HTTP {(int)response.StatusCode}，Content-Length={response.Content.Headers.ContentLength}");
@@ -964,8 +964,7 @@ public sealed class OShareTransferClient
         _log.Info("Transfer", $"手机推送是 big-message，取真实 TaskInfo：GET {url}");
         try
         {
-            using var response = await DownloadHttp
-                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
+            using var response = await DownloadHttpFor(url).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
                 .ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
@@ -1478,8 +1477,7 @@ public sealed class OShareTransferClient
     private async Task<long> HttpDownloadAsync(
         string url, string targetPath, OShareTransferItem item, Action<long> onProgress, CancellationToken ct)
     {
-        using var response = await DownloadHttp
-            .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
+        using var response = await DownloadHttpFor(url).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
             .ConfigureAwait(false);
 
         _log.Info("Transfer", $"HTTP {(int)response.StatusCode} {response.StatusCode}，Content-Length={response.Content.Headers.ContentLength}");
@@ -1525,35 +1523,67 @@ public sealed class OShareTransferClient
         return total;
     }
 
-    /// <summary>全进程共用一个（连接池/TLS 会话复用），别每个文件新建一个 HttpClient。</summary>
-    private static readonly HttpClient DownloadHttp = CreateBypassHttpClient();
+    /// <summary>按对端地址缓存 HttpClient（连接池/TLS 会话复用），每个 host 绑定各自的证书指纹校验。</summary>
+    private static readonly ConcurrentDictionary<string, HttpClient> DownloadHttpClients = new(StringComparer.OrdinalIgnoreCase);
 
-    private static HttpClient CreateBypassHttpClient()
+    private static HttpClient DownloadHttpFor(string url)
     {
-        var handler = new SocketsHttpHandler
+        var host = new Uri(url).Host;
+        return DownloadHttpClients.GetOrAdd(host, static h =>
         {
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
-            SslOptions = new SslClientAuthenticationOptions
+            var handler = new SocketsHttpHandler
             {
-                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-                RemoteCertificateValidationCallback = (_, _, _, _) => true,
-            },
-        };
+                ConnectTimeout = TimeSpan.FromSeconds(10),
+                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+                SslOptions = new SslClientAuthenticationOptions
+                {
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                    RemoteCertificateValidationCallback = (_, cert, _, _) => ValidatePeerCertificate(h, cert, log: null),
+                },
+            };
 
-        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        });
+    }
+
+    /// <summary>
+    /// 手机证书指纹校验（TOFU）。首次见到某个 IP 时记录 SHA-256，之后必须一致；
+    /// 不一致返回 false 让 TLS 握手失败，并抛出带说明的异常给上层日志。
+    /// </summary>
+    internal static bool ValidatePeerCertificate(string host, X509Certificate? cert, LogService? log)
+    {
+        var result = OShareCertPins.Check(host, cert, out var actual, out var expected);
+        switch (result)
+        {
+            case OShareCertPins.CheckResult.Match:
+                return true;
+            case OShareCertPins.CheckResult.FirstSeen:
+                log?.Info("Transfer", $"首次记录手机传输证书指纹：{host} sha256={actual}");
+                return true;
+            case OShareCertPins.CheckResult.Mismatch:
+                log?.Warn("Transfer",
+                    $"手机传输证书指纹不匹配，拒绝连接：{host} 期望={expected} 实际={actual}。" +
+                    "如确认手机重装/更换了设备，可删除 config/oshare-cert-pins.json 后重试。");
+                return false;
+            default:
+                log?.Warn("Transfer", $"手机传输连接未提供证书：{host}");
+                return false;
+        }
     }
 
     // ── TLS / WebSocket 手工实现（官方用 DotNetty，这里用裸 SslStream，避免证书回调限制）──
 
-    private static async Task<(TcpClient, SslStream)> ConnectTlsAsync(
+    private async Task<(TcpClient, SslStream)> ConnectTlsAsync(
         string host, int port, CancellationToken ct)
     {
         var tcp = new TcpClient();
         await tcp.ConnectAsync(host, port, ct).ConfigureAwait(false);
 
-        var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
+        var ssl = new SslStream(
+            tcp.GetStream(),
+            false,
+            (_, cert, _, _) => ValidatePeerCertificate(host, cert, _log));
         await ssl.AuthenticateAsClientAsync(
                 new SslClientAuthenticationOptions
                 {
@@ -1800,7 +1830,7 @@ public sealed class OShareTransferClient
             Files = new[] { file },
         };
 
-        await using var server = await OShareUploadServer.StartAsync(_log, ct).ConfigureAwait(false);
+        await using var server = await OShareUploadServer.StartAsync(_log, phoneIp, ct).ConfigureAwait(false);
         server.Register(job);
 
         var localIp = FindLocalIPv4(phoneIp);

@@ -396,8 +396,6 @@ public partial class ShellWindow : Window
             item.HorizontalContentAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
             item.ToolTip = collapsed ? name : null;
         }
-
-        VersionText.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // ------------------------------------------------------------------ //

@@ -24,6 +24,12 @@ namespace OConnect.Core.Net;
 /// </summary>
 public sealed class LanLinkService : IAsyncDisposable
 {
+    /// <summary>
+    /// 局域网 HTTP 功能总开关。当前为 <c>false</c>：该端口没有账号口令校验，
+    /// 暂时整体停用（不监听任何端口），设置里的开关也被禁用；改回 <c>true</c> 才恢复。
+    /// 手机绑定、投屏、文件传输、剪贴板/通知同步走 Onet/DataBus/ODMF，不受影响。
+    /// </summary>
+    public const bool FeatureEnabled = false;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -100,6 +106,19 @@ public sealed class LanLinkService : IAsyncDisposable
     {
         if (_server is { IsRunning: true })
         {
+            return;
+        }
+
+        // 兜底：功能总开关关闭或未在设置里显式允许时绝不监听（端口无账号口令校验）。
+        if (!FeatureEnabled)
+        {
+            _log.Info("LanLink", "局域网 HTTP 功能已停用（总开关关闭），不启动 HTTP 服务");
+            return;
+        }
+
+        if (!_settings.Current.AllowLanAccess)
+        {
+            _log.Info("LanLink", "未开启局域网访问，不启动 HTTP 服务");
             return;
         }
 
@@ -316,12 +335,41 @@ public sealed class LanLinkService : IAsyncDisposable
                 return;
             }
 
+            var maxBytes = 2L * 1024 * 1024 * 1024;
+            if (ctx.ContentLength > maxBytes)
+            {
+                ctx.WriteJson(413, new { ok = false, error = "文件超过单次上传上限（2 GB）" });
+                return;
+            }
+
             var target = MakeUniquePath(Path.Combine(directory, SanitizeFileName(name)));
+            var tooLarge = false;
             try
             {
                 await using (var file = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
                 {
-                    await ctx.Body.CopyToAsync(file).ConfigureAwait(false);
+                    var buffer = new byte[81920];
+                    long total = 0;
+                    int read;
+                    while ((read = await ctx.Body.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+                    {
+                        total += read;
+                        if (total > maxBytes)
+                        {
+                            tooLarge = true;
+                            break;
+                        }
+
+                        await file.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
+                    }
+                }
+
+                if (tooLarge)
+                {
+                    // 超过上限的半截文件不留痕
+                    try { File.Delete(target); } catch { }
+                    ctx.WriteJson(413, new { ok = false, error = "文件超过单次上传上限（2 GB）" });
+                    return;
                 }
 
                 var info = new FileInfo(target);

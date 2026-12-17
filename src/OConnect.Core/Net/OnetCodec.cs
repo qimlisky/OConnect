@@ -44,13 +44,31 @@ public static class OnetCodec
 
     /// <summary>
     /// <c>ScpSyncData.#7</c>（linkType）的取值，对应反编译 <c>zf.x0.c</c>。
-    /// <b>这是免弹窗的唯一可用开关</b>，见 <see cref="SyncLinkType"/>。
+    /// 历史上 USB 取值曾被用作免确认兼容路径；当前是否允许见
+    /// <see cref="OfficialUsbLinkTypeEnabled"/>，默认按真实链路声明。
     /// </summary>
     public const int ScpLinkTypeP2p = 0;
     public const int ScpLinkTypeWlan = 1;
     public const int ScpLinkTypeCloud = 2;
     public const int ScpLinkTypeUsb = 3;
     public const int ScpLinkTypeSpp = 4;
+
+    /// <summary>
+    /// 临时开关：是否允许官方互联把 SCP <c>linkType</c> 声明为 USB。
+    /// 2026-12-17 产品口径：USB 只保留给 scrcpy/ADB 调试链路，官方 Onet/DataBus 互联不再伪装 USB。
+    /// 旧 USB 协议分支、常量和逆向结论先保留；需要临时恢复时只改这里，不通过常规环境变量开放。
+    /// </summary>
+    public const bool OfficialUsbLinkTypeEnabled = false;
+
+    /// <summary>
+    /// 无感连接下，**已信任设备**的主动拨号是否允许临时声明 <c>linkType=USB(3)</c> 以命中手机免弹分支。
+    ///
+    /// <para>仅由 AppHost 在「无感模式 + 信任表 deviceId/地址同时命中」时通过
+    /// <see cref="OnetChannel.ConnectPeerAsync"/> 的 <c>linkType</c> 参数按次传入；
+    /// 未信任/首次连接仍声明 WLAN(1) 走手机正常确认。这是对厂商 USB 兼容分支的复用，
+    /// 不是真实 USB 互联（USB/ADB 仅用于 scrcpy）。置 false 可一键关闭该动态策略。</para>
+    /// </summary>
+    public const bool TrustedPeerUsbLinkTypeEnabled = true;
 
     /// <summary>
     /// sync（<c>cmd=1</c>）里要声明的 keyType（<c>#2</c>）。
@@ -66,21 +84,24 @@ public static class OnetCodec
     public static int SyncKeyType { get; set; } = ResolveInitialSyncKeyType();
 
     /// <summary>
-    /// sync（<c>cmd=1</c>）里要声明的 linkType（<c>#7</c>）。<b>这才是免弹窗的开关。</b>
+    /// sync（<c>cmd=1</c>）里要声明的 linkType（<c>#7</c>）。
     ///
-    /// <para>手机侧的判定顺序（<c>onInteractResult</c> 回调）：</para>
+    /// <para><b>当前口径（2026-12-17）：</b>官方局域网互联默认按真实 WLAN 类型声明，
+    /// 不再为了绕过手机授权而伪装成 USB；USB/ADB 只用于 scrcpy。下方手机侧判定仅保留为协议记录，
+    /// 是否临时恢复 USB 由 <see cref="OfficialUsbLinkTypeEnabled"/> 控制。</para>
+    ///
+    /// <para>历史逆向结论：手机侧的判定顺序（<c>onInteractResult</c> 回调）：</para>
     /// <list type="number">
     ///   <item><c>keyType == 2</c> 且 linkType 不是云端 → 直接 ACCEPT（官方 PC 走这条，要求真 Oobkey）；</item>
     ///   <item>linkType 是 USB → 直接 ACCEPT（不查 keyType、不查 ksc、不查配对表）；</item>
     ///   <item>其余情况拉起 DeviceConnectDialogActivity，挂 20 秒等用户点。</item>
     /// </list>
     ///
-    /// <para>我们做不了 Oobkey（要 OPPO 云端签发的证书链），所以声明 <c>USB(3)</c>
-    /// 走第二条：手机无条件 <c>return ACCEPT</c>，一次弹窗都不出。
-    /// 代价是手机侧把它记成 <c>linkType=USB</c>（<c>sg/f1.v</c>），
-    /// 在 USB 插拔状态变化时会对它按 <c>WLAN_TCP</c> 重拨一次（<c>CpkitCallback</c>），可接受。</para>
+    /// <para>历史方案曾因做不了 Oobkey（要 OPPO 云端签发的证书链）而声明 <c>USB(3)</c>
+    /// 走第二条：手机无条件 <c>return ACCEPT</c>。该方案目前按产品要求关闭，代码暂不删除。</para>
     ///
-    /// <para>env <c>OCONNECT_SCP_LINKTYPE</c>：<c>0~4</c> 强制指定；填 <c>1</c> 退回 WLAN（会弹窗）。</para>
+    /// <para>env <c>OCONNECT_SCP_LINKTYPE</c> 仅用于诊断；当
+    /// <see cref="OfficialUsbLinkTypeEnabled"/> 为 false 时，即使显式传入 <c>3</c> 也会回落到 WLAN。</para>
     /// </summary>
     public static int SyncLinkType { get; set; } = ResolveInitialSyncLinkType();
 
@@ -99,14 +120,21 @@ public static class OnetCodec
 
     private static int ResolveInitialSyncLinkType()
     {
+        var fallback = OfficialUsbLinkTypeEnabled ? ScpLinkTypeUsb : ScpLinkTypeWlan;
         var raw = Environment.GetEnvironmentVariable("OCONNECT_SCP_LINKTYPE");
         if (int.TryParse(raw, out var forced) && forced >= 0 && forced <= 4)
         {
+            if (!OfficialUsbLinkTypeEnabled && forced == ScpLinkTypeUsb)
+            {
+                return ScpLinkTypeWlan;
+            }
+
             return forced;
         }
 
-        // 默认 USB：手机 sg/g0.java 对 linkType==USB 直接 return ACCEPT，不看 keyType。
-        return ScpLinkTypeUsb;
+        // 关闭伪装 USB 后按真实局域网 TCP 类型声明；普通连接的手机授权由官方流程决定，
+        // 无感恢复应走 senseless/已有配对状态，而不是谎报 USB。
+        return fallback;
     }
 
     /// <summary>固定的 4 字节 payload 前缀：protobuf group#15 + varint 2349。</summary>
@@ -233,17 +261,17 @@ public static class OnetCodec
     /// 所以我们回 BOTH 时手机直接采用它自己的配置；主动方向发 2(OOBKEY) 就撞上了手机配的
     /// UKEY2，于是被拒（2026-11-01 10:11 真机三次实测）。</para>
     ///
-    /// <para><b>[!!] 免弹窗真正的开关是 `#7`（linkType），不是 keyType。</b>
-    /// 手机端的 <c>onInteractResult</c> 判定：</para>
+    /// <para><b>历史逆向结论：</b>`#7`（linkType）曾是免弹窗开关；以下手机端判定仅作记录。
+    /// 当前 <see cref="OfficialUsbLinkTypeEnabled"/> 为 false，官方互联不再主动声明 USB。</para>
     /// <list type="number">
     ///   <item>对端声明的 keyType 是 2 且 linkType 不是云端 → ACCEPT（要求真 Oobkey，我们做不到）；</item>
-    ///   <item>linkType 是 USB → ACCEPT（我们走这条）；</item>
+    ///   <item>linkType 是 USB → ACCEPT（历史兼容路径，当前默认关闭）；</item>
     ///   <item>否则拉弹窗、最多挂 20 秒等用户点「允许」。</item>
     /// </list>
     /// <para>手机取的是**对端声明的原值**，所以这两个数字完全由我们决定。
     /// 声明 <c>keyType=2</c> 会让手机把 SCP 切到 Oobkey 状态机、
     /// 等 <c>OOBKEY_BUILD</c>，我们发 <c>UKEY2_INIT</c> 就必被拒（2026-11-02 20:2x 连撞 10 轮）。
-    /// ⇒ keyType 固定 1，免弹窗交给 linkType=USB。</para>
+    /// ⇒ keyType 固定 1；linkType 默认按真实 WLAN 声明，不再用 USB 伪装绕过授权。</para>
     /// </summary>
     public static byte[] BuildDeviceInfo(string name, int port, string modelId,
         int keyType = -1, int activeTriggerMode = 1, int linkType = -1)
@@ -619,6 +647,53 @@ public static class OnetCodec
 
         keyType = (int)kt;
         return true;
+    }
+
+    /// <summary>
+    /// 读 <c>cmd=1</c> 设备信息里的名称（<c>DeviceInfo.#1</c>）和型号标识（<c>#6</c>）。
+    /// 解析失败或字段不存在时对应输出为空字符串；这是对端自报信息，只用于首次确认展示。
+    /// </summary>
+    public static bool TryParseDeviceIdentity(ReadOnlySpan<byte> data, out string name, out string modelId)
+    {
+        name = string.Empty;
+        modelId = string.Empty;
+
+        var info = TryReadBytesField(data, 2, out var nested) ? nested : data.ToArray();
+        var hasName = TryReadBytesField(info, 1, out var nameBytes);
+        var hasModel = TryReadBytesField(info, 6, out var modelBytes);
+
+        if (!hasName && !hasModel)
+        {
+            return false;
+        }
+
+        if (hasName)
+        {
+            name = CleanDeviceText(Encoding.UTF8.GetString(nameBytes));
+        }
+
+        if (hasModel)
+        {
+            modelId = CleanDeviceText(Encoding.UTF8.GetString(modelBytes));
+        }
+
+        return name.Length > 0 || modelId.Length > 0;
+    }
+
+    private static string CleanDeviceText(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var cleaned = value.Trim();
+        if (cleaned.Length > 80)
+        {
+            cleaned = cleaned[..80];
+        }
+
+        return cleaned;
     }
 
     /// <summary>读出某一层 protobuf 里指定编号的 length-delimited 字段（wire type 2）。</summary>

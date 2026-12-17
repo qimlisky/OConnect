@@ -793,8 +793,7 @@ public sealed class ScrcpyService
     {
         yield return Path.Combine(AppContext.BaseDirectory, "tools", "scrcpy");
         yield return Path.Combine(AppContext.BaseDirectory, "tools");
-        yield return Path.Combine(Environment.CurrentDirectory, "tools", "scrcpy");
-        yield return Path.Combine(Environment.CurrentDirectory, "tools");
+        // 不搜索 Environment.CurrentDirectory：程序从别的目录启动时，当前目录里的同名 exe 会被误执行。
         yield return Path.Combine(AppPaths.Root, "tools", "scrcpy");
 
         foreach (var env in new[]

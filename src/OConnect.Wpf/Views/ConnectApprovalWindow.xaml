@@ -39,6 +39,8 @@
                            Foreground="{DynamicResource TextPrimaryBrush}" />
                 <TextBlock x:Name="AddressText" FontSize="12" Margin="0,3,0,0"
                            Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock x:Name="ModelText" FontSize="12" Margin="0,3,0,0"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
                 <!-- 设备码（TOFU 身份簿）：同一台手机换 IP 也还是这个码，用来认人/对日志。
                      拿不到稳定身份时整行折叠，不显示空壳。 -->
                 <TextBlock x:Name="IdentityText" FontSize="12" Margin="0,4,0,0"
@@ -48,7 +50,7 @@
 
             <TextBlock Margin="0,12,0,0" TextWrapping="Wrap" LineHeight="19"
                        Foreground="{DynamicResource TextSecondaryBrush}"
-                       Text="这台设备通过局域网请求连接。允许后，剪贴板同步、手机通知、投屏会一并向它开放；拒绝则本次连接不建立，之后它再连也不会免询问。" />
+                       Text="请核对上方 IP 地址与设备型号。选择“允许并记住”后，同一设备再次连接时将自动放行；“允许一次”仅本次有效。拒绝则不会下发连接密钥。" />
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
                 <Button Content="拒绝" Style="{StaticResource GhostButton}" MinWidth="72"

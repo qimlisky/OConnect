@@ -93,6 +93,19 @@ public sealed class OnetChannel : IDisposable
     /// </summary>
     public Func<string, bool>? CastPermitted { get; set; }
 
+    /// <summary>
+    /// 入站配对确认：对端（手机）主动连进来并发送 SyncSecure 时、在回发 KSC 之前调用。
+    /// 未设置时按拒绝处理。这样同网段的陌生设备不能只靠完成 SCP 握手就拿到 KSC 进而通过 AF 认证。
+    /// </summary>
+    public Func<InboundApprovalContext, Task<bool>>? InboundDeviceApproval { get; set; }
+
+    /// <summary>首次入站确认需要展示的对端信息；名称和型号均为对端自报，只能辅助用户核对。</summary>
+    public sealed record InboundApprovalContext(
+        string DeviceId,
+        string Address,
+        string? DeviceName,
+        string? ModelId);
+
     /// <summary>手机**主动拨入**的一条新连接（不是我们自动拨号）。App 层据此发一次投屏许可。</summary>
     public event Action<string>? PhoneInitiatedConnect;
 
@@ -682,6 +695,15 @@ public sealed class OnetChannel : IDisposable
     /// <summary>这条连接是我们主动拨出去的（SCP 里我们是 client，ClientInit 得由我们发）。</summary>
     private bool _clientMode;
 
+    /// <summary>
+    /// 本次主动拨号在 sync（cmd=1）里要声明的 linkType；&lt;0 表示用 <see cref="OnetCodec.SyncLinkType"/> 默认值。
+    /// 由 <see cref="ConnectPeerAsync"/> 每次拨号前设置：无感模式已信任设备传 USB(3)，其余传 WLAN(1)。
+    /// </summary>
+    private int _outgoingLinkType = -1;
+
+    /// <summary>本次主动拨号实际要声明的 linkType（未指定时回落 <see cref="OnetCodec.SyncLinkType"/>）。</summary>
+    private int EffectiveOutgoingLinkType => _outgoingLinkType >= 0 ? _outgoingLinkType : OnetCodec.SyncLinkType;
+
     /// <summary>主动方向是否已收到对端的 hello（收到才发 sync，官方顺序 66B↔66B 再 53B）。</summary>
     private int _peerHelloSeen;
 
@@ -1169,6 +1191,10 @@ public sealed class OnetChannel : IDisposable
     /// <summary>对端 12 位 hex 设备 id（来自 SyncSecure），仅用于把两条连接的日志对上号。</summary>
     private string? _peerDeviceId;
 
+    /// <summary>对端在明文 DeviceInfo 中自报的名称/型号，供首次 PC 确认框展示。</summary>
+    private string? _peerDeviceName;
+    private string? _peerModelId;
+
     /// <summary>是否已经找到能解开的组合（找到就不再重复跑搜索）。</summary>
     private bool _scpSolved;
 
@@ -1481,8 +1507,9 @@ public sealed class OnetChannel : IDisposable
     /// 「协商不匹配」：手机 <c>sg/g0.java</c> 见到 2 会把 SCP 状态机切到 Oobkey、等我们发
     /// <c>OOBKEY_BUILD(5)</c>，我们发的是 <c>UKEY2_INIT(3)</c>，于是回
     /// <c>msgType not matched: UKEY2_INIT vs OOBKEY_BUILD</c> 并**立刻断 TCP**
-    /// （2026-11-02 20:2x 连撞 10 轮，一轮都没连上）。免弹窗走 <c>#7 linkType=USB(3)</c>，
-    /// 见 <see cref="OnetCodec.SyncLinkType"/>。</para>
+    /// （2026-11-02 20:2x 连撞 10 轮，一轮都没连上）。历史上曾用 <c>#7 linkType=USB(3)</c>
+    /// 走手机自动接受分支；该兼容路径当前由
+    /// <see cref="OnetCodec.OfficialUsbLinkTypeEnabled"/> 关闭，见 <see cref="OnetCodec.SyncLinkType"/>。</para>
     ///
     /// 握手顺序不需要猜，<see cref="OnetCodec.BuildHello"/> 的抓包注释写得很明确：
     /// 「谁先连谁先发，对端必须在 5 秒内回同一结构」。所以：
@@ -1495,7 +1522,7 @@ public sealed class OnetChannel : IDisposable
     /// 对端 12 位 hex deviceId（SDP 的 PDID）。主动方向由我们先发 SyncSecure，
     /// 而 KSC 是按对端 deviceId 持久化的 —— 不知道它就只能拿本机 id 当键，下次对不上。
     /// </param>
-    public async Task<bool> ConnectPeerAsync(string address, int port = DefaultPort, string? peerDeviceId = null, CancellationToken ct = default)
+    public async Task<bool> ConnectPeerAsync(string address, int port = DefaultPort, string? peerDeviceId = null, CancellationToken ct = default, int linkType = -1)
     {
         // DataBus 实例（46999）连上后要由**我们**发 PD OFFER，方向与这里完全相反，别混用。
         if (IsDataBusChannel)
@@ -1543,6 +1570,8 @@ public sealed class OnetChannel : IDisposable
             //（2026-11-01 09:39 三次实测：TCP 连上、发完 hello + 设备信息、5s 零字节）。
             _myDirection = 0x30;
             _clientMode = true;
+            // 按次决定本次 sync 的 linkType（未指定则回落默认 WLAN）；入站方向不用这个字段。
+            _outgoingLinkType = linkType;
 
             // 记住对端 deviceId：主动方向的 SyncSecure 要先发，KSC 得按它落库
             if (!string.IsNullOrEmpty(peerDeviceId))
@@ -3461,7 +3490,8 @@ public sealed class OnetChannel : IDisposable
                 {
                     if (onetLog && dbsLogFull)
                     {
-                        _log.Info("ONet", $"  -> 可读内容：{Truncate(text, 500)}");
+                        // DataBus 明文里可能含剪贴板/通知正文，必须走脱敏，不能直接写日志。
+                        _log.Info("ONet", $"  -> 可读内容：{LogSensitive.Text(Truncate(text, 500))}");
                     }
 
                     // 手机 → PC 剪贴板：手机把剪贴板发成 DBS 的 clipboard_data（value 是再转义一层的
@@ -7858,7 +7888,7 @@ public sealed class OnetChannel : IDisposable
                     _log.Warn("ONet",
                         $"对端不接受 keyType={OnetCodec.SyncKeyType}（{Truncate(reason, 80)}）—— " +
                         "已全局降级为 UKEY2=1，下一轮（≤10s 内重拨）起 sync 都声明 1；" +
-                        "免弹窗改由 linkType=USB 负责，不要再把 keyType 调回 2");
+                        "linkType 按当前真实链路策略处理，不再依赖伪装 USB，也不要把 keyType 调回 2");
                     OnetCodec.SyncKeyType = OnetCodec.ScpKeyTypeUkey2;
                 }
 
@@ -7870,6 +7900,20 @@ public sealed class OnetChannel : IDisposable
             if (_clientMode && Volatile.Read(ref _syncSent) == 1 && Volatile.Read(ref _clientInitSent) == 0)
             {
                 await SendClientInitAsync(stream, ct).ConfigureAwait(false);
+            }
+
+            // 无论谁主动，cmd=1 都可能携带对端名称/型号；先存给首次入站确认框使用。
+            if (cmd == 1 && OnetCodec.TryParseDeviceIdentity(data, out var parsedName, out var parsedModel))
+            {
+                if (!string.IsNullOrWhiteSpace(parsedName))
+                {
+                    _peerDeviceName = parsedName;
+                }
+
+                if (!string.IsNullOrWhiteSpace(parsedModel))
+                {
+                    _peerModelId = parsedModel;
+                }
             }
 
             // 对端回了自己的 sync（cmd=1 设备信息）—— 主动方向到这一步就该轮到我们发 ClientInit
@@ -7887,9 +7931,8 @@ public sealed class OnetChannel : IDisposable
                     };
 
                     _log.Info("ONet", $"对端 sync 声明 keyType={peerKeyType}（{name}），"
-                                      + $"本端声明 keyType={OnetCodec.SyncKeyType} / linkType={OnetCodec.SyncLinkType}"
-                                      + $"（{DescribeLinkType(OnetCodec.SyncLinkType)}"
-                                      + $"{(OnetCodec.SyncLinkType == OnetCodec.ScpLinkTypeUsb ? "→手机无障碍 ACCEPT，不弹窗" : "→手机要弹授权窗")}）"
+                                      + $"本端声明 keyType={OnetCodec.SyncKeyType} / linkType={EffectiveOutgoingLinkType}"
+                                      + $"（{DescribeLinkType(EffectiveOutgoingLinkType)}）"
                                       + (peerKeyType == OnetCodec.ScpKeyTypeUkey2
                                           ? "；⚠ 对端是纯 UKEY2，若下轮收到 key type not match 会自动降级"
                                           : string.Empty));
@@ -7984,18 +8027,18 @@ public sealed class OnetChannel : IDisposable
             _log.Info("ONet", $"对端回了 hello（channel={helloChannel}，序号 {helloSeq}）—— 我们改发 sync（cmd=1 设备信息，角色=客户端）");
 
             var syncPort = DataBusPort > 0 ? DataBusPort : Port;
-            var syncPayload = OnetCodec.BuildDeviceInfo(CurrentName, syncPort, LocalModelId);
+            var linkType = EffectiveOutgoingLinkType;
+            var syncPayload = OnetCodec.BuildDeviceInfo(CurrentName, syncPort, LocalModelId, linkType: linkType);
             var syncFrame = OnetCodec.Encode(_myDirection, 0, syncPayload);
             _log.Info("ONet", $"sync 帧 {syncFrame.Length}B（官方同形 53B，keyType={OnetCodec.SyncKeyType}"
-                              + $" linkType={OnetCodec.SyncLinkType}）：{Hex(syncFrame)}");
+                              + $" linkType={linkType}）：{Hex(syncFrame)}");
 
             await SendFrameAsync(stream, _myDirection, 0, syncPayload, ct)
                 .ConfigureAwait(false);
             Interlocked.Exchange(ref _syncSent, 1);
             _log.Info("ONet", $"已发 sync：{CurrentName} / {LocalModelId} / DataBus 端口 {syncPort}"
                               + $" / keyType={OnetCodec.SyncKeyType}"
-                              + $" / linkType={OnetCodec.SyncLinkType}（{DescribeLinkType(OnetCodec.SyncLinkType)}）"
-                              + $" ⇒ {(OnetCodec.SyncLinkType == OnetCodec.ScpLinkTypeUsb || OnetCodec.SyncKeyType == OnetCodec.ScpKeyTypeOobkey ? "期望手机免弹窗直接 accept" : "手机会弹授权窗")}");
+                              + $" / linkType={linkType}（{DescribeLinkType(linkType)}）");
             return;
         }
 
@@ -8077,6 +8120,36 @@ public sealed class OnetChannel : IDisposable
                 return;
             }
 
+            // 入站（被动）方向：陌生设备必须先在 PC 端确认，才给 KSC；不能凭一次 SCP 握手就下发。
+            if (!_clientMode)
+            {
+                var peerAddr = _peerIp ?? string.Empty;
+                var approve = InboundDeviceApproval;
+                var allowed = false;
+                if (approve is not null)
+                {
+                    try
+                    {
+                        var context = new InboundApprovalContext(
+                            sync.DeviceId,
+                            peerAddr,
+                            _peerDeviceName,
+                            _peerModelId);
+                        allowed = await approve(context).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.Warn("ONet", $"入站配对确认回调异常，按拒绝处理：{ex.GetType().Name}: {ex.Message}");
+                    }
+                }
+
+                if (!allowed)
+                {
+                    _log.Warn("ONet", $"拒绝入站配对：未确认的设备 {LogSensitive.Hex(sync.DeviceId)} 来源={peerAddr}，不下发 KSC");
+                    return;
+                }
+            }
+
             var entry = _kscStore.GetOrCreate(sync.DeviceId);
             var ksc = Convert.FromHexString(entry.Ksc);
             var kscAlias = Convert.FromHexString(entry.Alias);
@@ -8143,10 +8216,10 @@ public sealed class OnetChannel : IDisposable
                 //   （linkType/keyType 没生效，或被 env 强制回 WLAN/1）。
                 if (elapsedMs >= 2000)
                 {
-                    _log.Warn("ONet", $"accept 延迟 {elapsedMs}ms —— 手机很可能**走了授权弹窗**分支"
-                                      + $"（当前声明 keyType={OnetCodec.SyncKeyType} / linkType={OnetCodec.SyncLinkType}"
-                                      + $"（{DescribeLinkType(OnetCodec.SyncLinkType)}）；linkType 需为 3(USB)；"
-                                      + "env OCONNECT_SCP_LINKTYPE / OCONNECT_SCP_KEYTYPE 可覆盖）");
+                    _log.Warn("ONet", $"accept 延迟 {elapsedMs}ms —— 手机可能走了授权确认分支"
+                                      + $"（当前声明 keyType={OnetCodec.SyncKeyType} / linkType={EffectiveOutgoingLinkType}"
+                                      + $"（{DescribeLinkType(EffectiveOutgoingLinkType)}）；"
+                                      + "未信任/首次连接声明 WLAN，由手机按正常流程确认；已信任的无感重连应声明 USB(3)）");
                 }
 
                 // 落「已确认配对」：这条只用于记录「手机确实认过这台 PC」。
@@ -8155,7 +8228,7 @@ public sealed class OnetChannel : IDisposable
                 if (_peerDeviceId is { Length: > 0 } acceptedId)
                 {
                     _kscStore.MarkConfirmed(acceptedId);
-                    _log.Info("ONet", $"已记下配对确认：{acceptedId}（免弹窗靠 sync.linkType=USB，不靠这条）");
+                    _log.Info("ONet", $"已记下配对确认：{acceptedId}（KSC 确认记录用于后续会话，不替代手机侧授权判定）");
                 }
 
                 if (_peerIp is { Length: > 0 } acceptIp)
@@ -8167,7 +8240,7 @@ public sealed class OnetChannel : IDisposable
             {
                 _log.Warn("ONet", $"对端回 reject（发 interact hello 后 {elapsedMs}ms）—— 手机拒绝了这条主动连接。"
                                   + $"当前声明 keyType={OnetCodec.SyncKeyType} / linkType={OnetCodec.SyncLinkType}"
-                                  + $"（{DescribeLinkType(OnetCodec.SyncLinkType)}，免弹窗需 3=USB）；"
+                                  + $"（{DescribeLinkType(OnetCodec.SyncLinkType)}）；"
                                   + (elapsedMs >= 19000
                                       ? "延迟≈20s ⇒ 弹窗超时，用户没点或手机没弹出来"
                                       : "延迟 <20s ⇒ 用户点了「拒绝」，或手机侧另有拦截"));
@@ -8797,7 +8870,7 @@ public sealed class OnetChannel : IDisposable
         OnetCodec.ScpLinkTypeP2p => "P2P",
         OnetCodec.ScpLinkTypeWlan => "WLAN",
         OnetCodec.ScpLinkTypeCloud => "CLOUD",
-        OnetCodec.ScpLinkTypeUsb => "USB(免弹窗)",
+        OnetCodec.ScpLinkTypeUsb => OnetCodec.OfficialUsbLinkTypeEnabled ? "USB(历史兼容)" : "USB(官方互联已停用)",
         OnetCodec.ScpLinkTypeSpp => "SPP",
         _ => "?"
     };

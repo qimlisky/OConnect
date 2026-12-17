@@ -24,6 +24,42 @@ public partial class SettingsView : UserControl
     private void OnSelectNoLogs(object sender, System.Windows.RoutedEventArgs e) =>
         _viewModel.SelectAllLogCategories(false);
 
+    /// <summary>左侧快捷目录：按章节标题直接滚到对应设置卡片。</summary>
+    private void OnJumpToSection(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string sectionName })
+        {
+            return;
+        }
+
+        FrameworkElement? target = sectionName switch
+        {
+            "SectionConnection" => SectionConnection,
+            "SectionFiles" => SectionFiles,
+            "SectionNotifications" => SectionNotifications,
+            "SectionClipboard" => SectionClipboard,
+            "SectionAppearance" => SectionAppearance,
+            "SectionData" => SectionData,
+            "SectionDiagnostics" => SectionDiagnostics,
+            "SectionAbout" => SectionAbout,
+            _ => null
+        };
+        if (target is null || PageScroll.Content is not FrameworkElement content)
+        {
+            return;
+        }
+
+        try
+        {
+            var top = target.TransformToAncestor(content).Transform(new Point(0, 0)).Y;
+            PageScroll.ScrollToVerticalOffset(Math.Max(0, top - 8));
+        }
+        catch (InvalidOperationException)
+        {
+            target.BringIntoView();
+        }
+    }
+
     private void OnKillPortOwner(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: PortOccupant occupant })

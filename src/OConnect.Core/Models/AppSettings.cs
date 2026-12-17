@@ -18,6 +18,12 @@ public sealed class AppSettings
     /// <summary>启动时自动开始设备发现。</summary>
     public bool AutoStartDiscovery { get; set; } = true;
 
+    /// <summary>
+    /// 连接方式：<c>Senseless</c>（默认，无感连接）= 自动发现并连接，首次在电脑端确认设备并信任；
+    /// <c>Manual</c>（有感连接）= 不自动拨号，只在设备页手动选择设备或输入 IP 连接。
+    /// </summary>
+    public string ConnectionMode { get; set; } = ConnectionModes.Senseless;
+
     /// <summary>开机自启（写 HKCU Run 项）。</summary>
     public bool RunAtStartup { get; set; }
 
@@ -27,8 +33,8 @@ public sealed class AppSettings
     /// <summary>局域网服务端口。0 表示由系统分配。</summary>
     public int LanPort { get; set; } = 47600;
 
-    /// <summary>允许局域网内其它设备访问共享目录。</summary>
-    public bool AllowLanAccess { get; set; } = true;
+    /// <summary>允许局域网内其它设备访问共享目录。默认关闭：监听后没有账号口令校验，只能由用户在设置里显式开启。</summary>
+    public bool AllowLanAccess { get; set; } = false;
 
     /// <summary>共享目录（对端/手机可浏览、上传到这里）。</summary>
     public string SharedFolder { get; set; } = Infrastructure.AppPaths.SharedDirectory;
@@ -85,6 +91,19 @@ public sealed class AppSettings
     /// 想比系统更久，只能走自绘浮层（它完全按本值）。</para>
     /// </summary>
     public int NoticeToastSeconds { get; set; } = 5;
+
+    /// <summary>
+    /// 自绘通知内容高度自适应（Beta，默认关闭，需用户在设置里手动开启）。
+    /// 关闭时沿用固定行数上限（标题 2 行 / 正文 5 行）；开启后标题仍最多 2 行，
+    /// 正文取消 5 行上限，按内容自动调整卡片高度，但最高不超过 <see cref="NoticeToastMaxHeight"/>。
+    /// </summary>
+    public bool NoticeToastAutoHeightBeta { get; set; }
+
+    /// <summary>
+    /// 自绘通知内容高度自适应开启时的窗口最高高度（DIP，默认 240，范围 140–600）。
+    /// 常规卡片最高约 200 DIP，默认 240 只比常规高一点，避免长通知占满右半屏。
+    /// </summary>
+    public int NoticeToastMaxHeight { get; set; } = 240;
 
     /// <summary>通知是否在屏幕上弹出（关掉仍会进通知中心列表）。</summary>
     public bool ShowNotificationToast { get; set; } = true;
@@ -309,6 +328,11 @@ public sealed class AppSettings
     /// <summary>把明显越界的值拉回合法范围，避免配置文件被手工改坏后崩溃。</summary>
     public void Normalize()
     {
+        if (!string.Equals(ConnectionMode, ConnectionModes.Manual, StringComparison.OrdinalIgnoreCase))
+        {
+            ConnectionMode = ConnectionModes.Senseless;
+        }
+
         // 日志保存类型（2026-11-28）：null（老配置 / 手改 JSON）一律按「默认」处理 ——
         // 只保存警告和错误，Info 不落盘；要某个模块的 Info 由用户在设置页勾。
         LogSaveCategories ??= new();
@@ -412,6 +436,9 @@ public sealed class AppSettings
         // 通知气泡停留时长：1 秒看不清、太长又会挡屏幕，夹在 2..60
         NoticeToastSeconds = Math.Clamp(NoticeToastSeconds, 2, 60);
 
+        // 自绘通知 Beta 自适应高度：最低保证标题（最多 2 行）+ 至少 1 行正文能放下，最高 600 避免占屏
+        NoticeToastMaxHeight = Math.Clamp(NoticeToastMaxHeight, 140, 600);
+
         // 提示音音量：0 表示静音（仍然保留「提示音」开关），超过 100 会削波，两头都得夹
         NoticeVolume = Math.Clamp(NoticeVolume, 0, 100);
 
@@ -479,4 +506,14 @@ public sealed class AppSettings
             return false;
         }
     }
+}
+
+/// <summary>连接方式常量，存进 settings.json 的 <see cref="AppSettings.ConnectionMode"/>。</summary>
+public static class ConnectionModes
+{
+    /// <summary>无感连接（默认）：自动发现并自动连接，首次在电脑端确认设备并信任。</summary>
+    public const string Senseless = "Senseless";
+
+    /// <summary>有感连接：不自动拨号，仅在设备页手动选择设备或输入 IP 连接。</summary>
+    public const string Manual = "Manual";
 }

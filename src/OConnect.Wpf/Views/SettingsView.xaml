@@ -34,6 +34,39 @@
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
+
+        <!-- 左侧“快速跳转”目录项：紧凑但保持可读 -->
+        <Style x:Key="TocButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="6,4" />
+            <Setter Property="Margin" Value="0,0,0,1" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="Root" Background="{TemplateBinding Background}"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource CardHoverBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter Property="Opacity" Value="0.75" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
     <Grid>
@@ -50,11 +83,40 @@
                        Style="{StaticResource Caption}" TextWrapping="Wrap" />
         </StackPanel>
 
-        <ScrollViewer Grid.Row="1" x:Name="PageScroll" VerticalScrollBarVisibility="Auto">
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左侧固定“快速跳转”：只放章节标题，点击滚到对应设置卡片 -->
+            <Border Grid.Column="0" Style="{StaticResource Card}" Width="108"
+                    Margin="0,0,8,12" Padding="6,5" VerticalAlignment="Top">
+                <StackPanel>
+                    <Button Content="连接与设备" Style="{StaticResource TocButton}"
+                            Click="OnJumpToSection" Tag="SectionConnection" />
+                    <Button Content="文件与传输" Style="{StaticResource TocButton}"
+                            Click="OnJumpToSection" Tag="SectionFiles" />
+                    <Button Content="通知" Style="{StaticResource TocButton}"
+                            Click="OnJumpToSection" Tag="SectionNotifications" />
+                    <Button Content="剪贴板与声音" Style="{StaticResource TocButton}"
+                            Click="OnJumpToSection" Tag="SectionClipboard" />
+                    <Button Content="外观与启动" Style="{StaticResource TocButton}"
+                            Click="OnJumpToSection" Tag="SectionAppearance" />
+                    <Button Content="数据与日志" Style="{StaticResource TocButton}"
+                            Click="OnJumpToSection" Tag="SectionData" />
+                    <Button Content="诊断与端口" Style="{StaticResource TocButton}"
+                            Click="OnJumpToSection" Tag="SectionDiagnostics" />
+                    <Button Content="关于" Style="{StaticResource TocButton}"
+                            Click="OnJumpToSection" Tag="SectionAbout" />
+                </StackPanel>
+            </Border>
+
+            <ScrollViewer Grid.Column="1" x:Name="PageScroll" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="0,0,4,12">
 
                 <!-- ① 连接与设备：换手机/换网络时会碰的项 + 设备信任（原「安全与信任」并入——信任本来就是设备的事） -->
-                <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <Border x:Name="SectionConnection" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="连接与设备" Style="{StaticResource SectionTitle}" />
 
@@ -68,6 +130,23 @@
                                      HorizontalAlignment="Left"
                                      Text="{Binding DeviceName, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
                         </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="96" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="连接方式" Style="{StaticResource SettingLabel}" VerticalAlignment="Center" />
+                            <ComboBox Grid.Column="1" Style="{StaticResource Select}"
+                                      ItemContainerStyle="{StaticResource SelectItem}"
+                                      MaxWidth="320" HorizontalAlignment="Left"
+                                      SelectedIndex="{Binding ConnectionModeIndex, Mode=TwoWay}">
+                                <ComboBoxItem Content="无感连接（默认，只自动连接已信任设备）" />
+                                <ComboBoxItem Content="有感连接（仅在设备页手动连接）" />
+                            </ComboBox>
+                        </Grid>
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,10"
+                                   Text="无感连接：自动发现并列出设备，但只自动连接已信任设备；第一次请在设备页手动选择手机，在电脑上确认身份并选择“允许并记住”，之后同一设备同地址自动重连。有感连接：不自动拨号，只在设备页手动选择设备或输入 IP 连接。" />
 
                         <CheckBox Content="启动后自动搜索设备" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding AutoStartDiscovery, Mode=TwoWay}" />
@@ -108,7 +187,7 @@
                 </Border>
 
                 <!-- ② 文件与传输：目录是用得最勤的设置；局域网开放有安全含义，说明用危险色 -->
-                <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <Border x:Name="SectionFiles" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="文件与传输" Style="{StaticResource SectionTitle}" />
 
@@ -169,12 +248,12 @@
                             </Grid>
                         </Grid>
 
-                        <CheckBox Content="允许局域网内其它设备访问（默认关闭，无密码）"
-                                  Style="{StaticResource Toggle}"
+                        <CheckBox Content="允许局域网内其它设备访问（功能已停用）"
+                                  Style="{StaticResource Toggle}" IsEnabled="False"
                                   IsChecked="{Binding AllowLanAccess, Mode=TwoWay}" Margin="0,0,0,6" />
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
                                    Foreground="{DynamicResource DangerBrush}"
-                                   Text="关闭时不监听端口，只有本机能用。开启后同一局域网里任何设备都能免密码浏览/上传共享目录、读写剪贴板、读通知——只在自己家的网络里开。" />
+                                   Text="该端口没有密码校验，现已整体停用：本程序不监听局域网 HTTP 端口。手机连接、投屏、文件传输、剪贴板与通知同步不受影响。" />
 
                         <Expander HorizontalAlignment="Stretch" IsExpanded="False">
                             <Expander.Header>
@@ -189,10 +268,10 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="端口" Style="{StaticResource SettingLabel}" />
                                     <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Width="150"
-                                             HorizontalAlignment="Left"
+                                             HorizontalAlignment="Left" IsEnabled="False"
                                              Text="{Binding LanPort, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
                                     <Button Grid.Column="2" Content="重启局域网服务"
-                                            Style="{StaticResource GhostButton}"
+                                            Style="{StaticResource GhostButton}" IsEnabled="False"
                                             Command="{Binding RestartLanCommand}" />
                                 </Grid>
                                 <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
@@ -202,8 +281,8 @@
                     </StackPanel>
                 </Border>
 
-                <!-- ③ 通知：设一次就不动。首屏只留开关和存量模式；音量/样式/时长收进 Expander -->
-                <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <!-- ③ 通知：先开关与样式，再按样式显示停留时间；自绘外观收进 Expander，提示音和存量通知在下面 -->
+                <Border x:Name="SectionNotifications" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="通知" Style="{StaticResource SectionTitle}" />
 
@@ -212,51 +291,157 @@
                                   Margin="0,0,0,10" />
 
                         <CheckBox Content="弹出提示（关掉仍会进通知列表）" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding ShowNotificationToast, Mode=TwoWay}" Margin="0,0,0,10" />
+                                  IsChecked="{Binding ShowNotificationToast, Mode=TwoWay}" Margin="0,0,0,12" />
+
+                        <!-- 通知样式 -->
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="96" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="通知样式" Style="{StaticResource SettingLabel}" />
+                            <ComboBox Grid.Column="1" Width="260" HorizontalAlignment="Left"
+                                      Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
+                                      SelectedIndex="{Binding NoticeStyleIndex, Mode=TwoWay}">
+                                <ComboBoxItem Content="系统通知（Windows 通知中心）" />
+                                <ComboBoxItem Content="应用内浮层（自绘，带应用图标）" />
+                            </ComboBox>
+                        </Grid>
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                   Text="{Binding NoticeModeText}" />
+
+                        <!-- 停留时间：自绘只显示输入框，系统通知只显示三档选项 -->
+                        <Grid Margin="0,10,0,0"
+                              Visibility="{Binding IsOverlayToastMode, Converter={StaticResource BoolToVisibility}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="自绘浮层停留时间（秒，2–60，可任意填）"
+                                       Style="{StaticResource SettingLabel}" />
+                            <TextBox Grid.Column="1" Width="88" Style="{StaticResource InputBox}"
+                                     TextAlignment="Center" MaxLength="2"
+                                     ToolTip="自绘浮层由程序自己控制，想停多久填多久"
+                                     Text="{Binding NoticeToastSeconds, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                        </Grid>
+
+                        <Grid Margin="0,10,0,0"
+                              Visibility="{Binding IsSystemToastMode, Converter={StaticResource BoolToVisibility}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="系统通知停留时间（Windows 只认 5 / 15 / 30 三档）"
+                                       Style="{StaticResource SettingLabel}" />
+                            <ComboBox Grid.Column="1" Width="140" Style="{StaticResource Select}"
+                                      ItemContainerStyle="{StaticResource SelectItem}"
+                                      SelectedIndex="{Binding SystemToastSecondsIndex, Mode=TwoWay}">
+                                <ComboBoxItem Content="5 秒" />
+                                <ComboBoxItem Content="15 秒" />
+                                <ComboBoxItem Content="30 秒" />
+                            </ComboBox>
+                        </Grid>
+
+                        <!-- 自绘浮层外观：只对自绘模式生效 -->
+                        <Expander HorizontalAlignment="Stretch" IsExpanded="False" Margin="0,10,0,0"
+                                  Visibility="{Binding IsOverlayToastMode, Converter={StaticResource BoolToVisibility}}">
+                            <Expander.Header>
+                                <TextBlock Text="自绘浮层外观（全屏、背景、高度 Beta）" Style="{StaticResource SettingLabel}" />
+                            </Expander.Header>
+                            <StackPanel Margin="0,8,0,0">
+                                <!-- 全屏（玩游戏/放 PPT）时的通知行为：不弹 / 透明弹 / 照常弹 -->
+                                <TextBlock Text="全屏（玩游戏、放 PPT、看全屏视频）时"
+                                           Style="{StaticResource SettingLabel}" Margin="0,0,0,4" />
+                                <ComboBox Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
+                                          MinWidth="260" HorizontalAlignment="Left"
+                                          SelectedIndex="{Binding NoticeFullScreenMode, Mode=TwoWay}">
+                                    <ComboBoxItem Content="不弹通知（只进列表）" />
+                                    <ComboBoxItem Content="以透明方式弹出（默认）" />
+                                    <ComboBoxItem Content="和平时一样" />
+                                </ComboBox>
+                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,8"
+                                           Text="{Binding NoticeFullScreenModeText}" />
+
+                                <Grid Margin="0,0,0,4" IsEnabled="{Binding IsFullScreenBackdropEnabled}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="48" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="透明程度" Style="{StaticResource SettingLabel}" />
+                                    <Slider Grid.Column="1" Minimum="30" Maximum="100" TickFrequency="5"
+                                            IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                            Value="{Binding NoticeFullScreenBackdropPercent, Mode=TwoWay}"
+                                            Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="2" Text="{Binding NoticeFullScreenBackdropText}"
+                                               VerticalAlignment="Center"
+                                               Foreground="{StaticResource TextSecondaryBrush}" />
+                                </Grid>
+                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                           Text="30% = 很透（卡片几乎只剩一层薄底和文字），100% = 实心。拖动停手后会在这个通知真正弹出的位置（右下角）弹一条预览。" />
+
+                                <TextBlock Text="通知浮层背景（平时）" Style="{StaticResource SettingLabel}" Margin="0,0,0,4" />
+                                <ComboBox Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
+                                          MinWidth="260" HorizontalAlignment="Left"
+                                          SelectedIndex="{Binding NoticeBackdropIndex, Mode=TwoWay}">
+                                    <ComboBoxItem Content="实心（默认）" />
+                                    <ComboBoxItem Content="半透明" />
+                                    <ComboBoxItem Content="大部分透明" />
+                                </ComboBox>
+                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,10"
+                                           Text="{Binding NoticeBackdropText}" />
+
+                                <!-- Beta：自绘通知内容高度自适应（默认关闭，手动开启；可调最高高度） -->
+                                <CheckBox Content="自绘通知内容高度自适应（Beta）"
+                                          Style="{StaticResource Toggle}"
+                                          IsChecked="{Binding NoticeToastAutoHeightBeta, Mode=TwoWay}"
+                                          ToolTip="开启后正文不再限制 5 行，卡片按内容自动变高，但不超过下面的最高高度" />
+                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                           Text="关闭时沿用常规布局（标题最多 2 行、正文最多 5 行）。开启后正文按内容自动撑开，超过最高高度自动省略。" />
+
+                                <Grid Margin="0,8,0,0" IsEnabled="{Binding NoticeToastAutoHeightBeta}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="64" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="最高高度" Style="{StaticResource SettingLabel}" />
+                                    <Slider Grid.Column="1" Minimum="140" Maximum="600" TickFrequency="10"
+                                            IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                            Value="{Binding NoticeToastMaxHeight, Mode=TwoWay}"
+                                            Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="2" Text="{Binding NoticeToastMaxHeightText}"
+                                               VerticalAlignment="Center"
+                                               Foreground="{StaticResource TextSecondaryBrush}" />
+                                </Grid>
+                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                           Text="最高高度默认 240 DIP，比常规通知高一点；范围 140–600。拖动停手后会在右下角用长样例预览。" />
+                            </StackPanel>
+                        </Expander>
+
+                        <!-- 提示音 -->
                         <CheckBox Content="通知响一声提示音（自带 chime，不依赖系统声音方案）" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding NoticeSound, Mode=TwoWay}" Margin="0,0,0,10" />
+                                  IsChecked="{Binding NoticeSound, Mode=TwoWay}" Margin="0,12,0,0" />
 
-                        <!-- 全屏（玩游戏/放 PPT）时的通知行为：不弹 / 透明弹 / 照常弹 -->
-                        <TextBlock Text="全屏（玩游戏、放 PPT、看全屏视频）时"
-                                   Style="{StaticResource SettingLabel}" Margin="0,0,0,4" />
-                        <ComboBox Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
-                                  MinWidth="260" HorizontalAlignment="Left"
-                                  SelectedIndex="{Binding NoticeFullScreenMode, Mode=TwoWay}">
-                            <ComboBoxItem Content="不弹通知（只进列表）" />
-                            <ComboBoxItem Content="以透明方式弹出（默认）" />
-                            <ComboBoxItem Content="和平时一样" />
-                        </ComboBox>
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,8"
-                                   Text="{Binding NoticeFullScreenModeText}" />
-
-                        <Grid Margin="0,0,0,4" IsEnabled="{Binding IsFullScreenBackdropEnabled}">
+                        <Grid Margin="0,8,0,6" IsEnabled="{Binding NoticeSound}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="96" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="48" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="透明程度" Style="{StaticResource SettingLabel}" />
-                            <Slider Grid.Column="1" Minimum="30" Maximum="100" TickFrequency="5"
+                            <TextBlock Grid.Column="0" Text="提示音音量" Style="{StaticResource SettingLabel}" />
+                            <Slider Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="1"
                                     IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                    Value="{Binding NoticeFullScreenBackdropPercent, Mode=TwoWay}"
-                                    Margin="0,0,12,0" />
-                            <TextBlock Grid.Column="2" Text="{Binding NoticeFullScreenBackdropText}"
-                                       VerticalAlignment="Center"
+                                    Value="{Binding NoticeVolume, Mode=TwoWay}" Margin="0,0,12,0" />
+                            <TextBlock Grid.Column="2" Text="{Binding NoticeVolumeText}" VerticalAlignment="Center"
                                        Foreground="{StaticResource TextSecondaryBrush}" />
+                            <Button Grid.Column="3" Content="试听" Style="{StaticResource GhostButton}"
+                                    Command="{Binding TestNoticeSoundCommand}" />
                         </Grid>
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                   Text="30% = 很透（卡片几乎只剩一层薄底和文字），100% = 实心。拖动停手后会在这个通知真正弹出的位置（右下角）弹一条预览。" />
 
-                        <TextBlock Text="通知浮层背景（平时）" Style="{StaticResource SettingLabel}" Margin="0,0,0,4" />
-                        <ComboBox Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
-                                  MinWidth="260" HorizontalAlignment="Left"
-                                  SelectedIndex="{Binding NoticeBackdropIndex, Mode=TwoWay}">
-                            <ComboBoxItem Content="实心（默认）" />
-                            <ComboBoxItem Content="半透明" />
-                            <ComboBoxItem Content="大部分透明" />
-                        </ComboBox>
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,10"
-                                   Text="{Binding NoticeBackdropText}" />
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                   Text="提示音是程序自带的一小段两声轻叮，不读 Windows 声音方案，所以在系统里把「通知」设成「无」也照样响。音量只影响这声提示音，不动系统音量；拉到 0 就是静音（开关本身保持打开）。拖动滑杆松手后会按新音量试听一声。" />
 
                         <TextBlock Text="连接之前的存量通知（手机连上时整份推来的那批）"
                                    Style="{StaticResource SettingLabel}" Margin="0,0,0,4" />
@@ -272,84 +457,11 @@
 
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
                                    Text="按应用静音在「通知」页的「按应用过滤通知」里勾选；被静音的应用通知仍进列表，只是不弹浮层、不响提示音。" />
-
-                        <Expander HorizontalAlignment="Stretch" IsExpanded="False" Margin="0,10,0,0">
-                            <Expander.Header>
-                                <TextBlock Text="提示音与弹出细节（音量、样式、停留时间）" Style="{StaticResource SettingLabel}" />
-                            </Expander.Header>
-                            <StackPanel Margin="0,8,0,0">
-                                <Grid Margin="0,0,0,6" IsEnabled="{Binding NoticeSound}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="48" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="提示音音量" Style="{StaticResource SettingLabel}" />
-                                    <Slider Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="1"
-                                            IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                            Value="{Binding NoticeVolume, Mode=TwoWay}" Margin="0,0,12,0" />
-                                    <TextBlock Grid.Column="2" Text="{Binding NoticeVolumeText}" VerticalAlignment="Center"
-                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                    <Button Grid.Column="3" Content="试听" Style="{StaticResource GhostButton}"
-                                            Command="{Binding TestNoticeSoundCommand}" />
-                                </Grid>
-
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                           Text="提示音是程序自带的一小段两声轻叮，不读 Windows 声音方案，所以在系统里把「通知」设成「无」也照样响。音量只影响这声提示音，不动系统音量；拉到 0 就是静音（开关本身保持打开）。拖动滑杆松手后会按新音量试听一声。" />
-
-                                <Grid Margin="0,0,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="通知样式" Style="{StaticResource SettingLabel}" />
-                                    <ComboBox Grid.Column="1" Width="260" HorizontalAlignment="Left"
-                                              Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
-                                              SelectedIndex="{Binding NoticeStyleIndex, Mode=TwoWay}">
-                                        <ComboBoxItem Content="系统通知（Windows 通知中心）" />
-                                        <ComboBoxItem Content="应用内浮层（自绘，带应用图标）" />
-                                    </ComboBox>
-                                </Grid>
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                           Text="{Binding NoticeModeText}" />
-
-                                <Grid Margin="0,10,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="自绘浮层停留时间（秒，2–60，可任意填）"
-                                               Style="{StaticResource SettingLabel}" />
-                                    <TextBox Grid.Column="1" Width="88" Style="{StaticResource InputBox}"
-                                             TextAlignment="Center" MaxLength="2"
-                                             IsEnabled="{Binding NoticeToastOverlay}"
-                                             ToolTip="自绘浮层由程序自己控制，想停多久填多久；系统通知做不到这个"
-                                             Text="{Binding NoticeToastSeconds, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                                </Grid>
-
-                                <Grid Margin="0,10,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="系统通知停留时间（Windows 只认 5 / 15 / 30 三档）"
-                                               Style="{StaticResource SettingLabel}" />
-                                    <ComboBox Grid.Column="1" Width="140" Style="{StaticResource Select}"
-                                              ItemContainerStyle="{StaticResource SelectItem}"
-                                              SelectedIndex="{Binding SystemToastSecondsIndex, Mode=TwoWay}">
-                                        <ComboBoxItem Content="5 秒" />
-                                        <ComboBoxItem Content="15 秒" />
-                                        <ComboBoxItem Content="30 秒" />
-                                    </ComboBox>
-                                </Grid>
-                            </StackPanel>
-                        </Expander>
                     </StackPanel>
                 </Border>
 
                 <!-- ④ 剪贴板与声音：两个小卡合一 -->
-                <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <Border x:Name="SectionClipboard" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="剪贴板与声音" Style="{StaticResource SectionTitle}" />
                         <CheckBox Content="电脑 → 手机 剪贴板同步" Style="{StaticResource Toggle}"
@@ -377,7 +489,7 @@
                 </Border>
 
                 <!-- ⑤ 外观与启动：装好设一次的个性化项 -->
-                <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <Border x:Name="SectionAppearance" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="外观与启动" Style="{StaticResource SectionTitle}" />
 
@@ -433,7 +545,7 @@
                 </Border>
 
                 <!-- ⑥ 数据与日志：存储位置和日志本质是一件事（都是「东西存哪、留多少」），合一 -->
-                <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <Border x:Name="SectionData" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="数据与日志" Style="{StaticResource SectionTitle}" />
 
@@ -509,7 +621,7 @@
                 </Border>
 
                 <!-- 诊断与端口（默认收起） -->
-                <Expander HorizontalAlignment="Stretch" IsExpanded="False" Margin="0,0,0,12">
+                <Expander x:Name="SectionDiagnostics" HorizontalAlignment="Stretch" IsExpanded="False" Margin="0,0,0,12">
                     <Expander.Header>
                         <StackPanel>
                             <TextBlock Text="诊断与端口" Style="{StaticResource SectionTitle}" Margin="0" />
@@ -580,7 +692,7 @@
                 </Expander>
 
                 <!-- 关于 -->
-                <Border Style="{StaticResource Card}">
+                <Border x:Name="SectionAbout" Style="{StaticResource Card}">
                     <StackPanel>
                         <TextBlock Text="关于" Style="{StaticResource SectionTitle}" />
                         <TextBlock Text="{Binding VersionText}" FontWeight="SemiBold" Margin="0,0,0,2" />
@@ -590,7 +702,8 @@
                     </StackPanel>
                 </Border>
             </StackPanel>
-        </ScrollViewer>
+            </ScrollViewer>
+        </Grid>
 
         <TextBlock Grid.Row="2" Text="{Binding StatusText}" Style="{StaticResource Caption}"
                    Margin="0,8,0,0" TextTrimming="CharacterEllipsis" />

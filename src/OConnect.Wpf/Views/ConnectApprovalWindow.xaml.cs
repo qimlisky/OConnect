@@ -1,3 +1,4 @@
+using System;
 using System.Windows;
 using System.Windows.Threading;
 
@@ -25,12 +26,29 @@ public partial class ConnectApprovalWindow : Window
     private int _secondsLeft;
     private bool _resolved;
 
-    private ConnectApprovalWindow(string name, string address, int timeoutSeconds, string? identityLine)
+    private ConnectApprovalWindow(
+        string name,
+        string address,
+        int timeoutSeconds,
+        string? identityLine,
+        string? model)
     {
         InitializeComponent();
 
-        DeviceNameText.Text = string.IsNullOrWhiteSpace(name) ? address : name;
-        AddressText.Text = address;
+        var displayName = string.IsNullOrWhiteSpace(name) ? address : name.Trim();
+        DeviceNameText.Text = displayName;
+        AddressText.Text = $"IP 地址：{address}";
+
+        var modelText = model?.Trim();
+        if (string.IsNullOrWhiteSpace(modelText)
+            || string.Equals(modelText, displayName, StringComparison.OrdinalIgnoreCase))
+        {
+            ModelText.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ModelText.Text = $"设备型号：{modelText}";
+        }
 
         if (string.IsNullOrWhiteSpace(identityLine))
         {
@@ -88,7 +106,11 @@ public partial class ConnectApprovalWindow : Window
     /// 为空表示拿不到稳定身份，只按 IP 显示——这时框里会少一行，不编话。
     /// </param>
     public static Task<ConnectApprovalResult> AskAsync(
-        string name, string address, int timeoutSeconds, string? identityLine = null)
+        string name,
+        string address,
+        int timeoutSeconds,
+        string? identityLine = null,
+        string? model = null)
     {
         var app = Application.Current;
         if (app is null)
@@ -101,7 +123,7 @@ public partial class ConnectApprovalWindow : Window
             return app.Dispatcher
                 .InvokeAsync(() =>
                 {
-                    var window = new ConnectApprovalWindow(name, address, timeoutSeconds, identityLine);
+                    var window = new ConnectApprovalWindow(name, address, timeoutSeconds, identityLine, model);
                     window.Show();
                     return window._tcs.Task;
                 })

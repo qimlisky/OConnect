@@ -131,6 +131,21 @@ public sealed class OShareUploadServer : IAsyncDisposable
     private volatile bool _stopping;
     private int _port;
 
+    /// <summary>本次上传任务的目标手机 IP；非空时只接受该来源的连接。</summary>
+    private IPAddress? _expectedRemoteIp;
+
+    /// <summary>判断入站连接是否来自目标手机（处理 IPv4 映射的 IPv6 地址写法差异）。</summary>
+    private static bool IsExpectedPhone(TcpClient client, IPAddress expected)
+    {
+        if (client.Client.RemoteEndPoint is not IPEndPoint ep)
+        {
+            return false;
+        }
+
+        var actual = ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4() : ep.Address;
+        return actual.Equals(expected);
+    }
+
     private OShareUploadServer(LogService log, TcpListener listener)
     {
         _log = log;
@@ -140,13 +155,30 @@ public sealed class OShareUploadServer : IAsyncDisposable
 
     public int Port => _port;
 
-    public static async Task<OShareUploadServer> StartAsync(LogService log, CancellationToken ct = default)
+    public static async Task<OShareUploadServer> StartAsync(
+        LogService log,
+        string? expectedPhoneIp = null,
+        CancellationToken ct = default)
     {
         var listener = new TcpListener(IPAddress.Any, 0);
         listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         listener.Start();
         var server = new OShareUploadServer(log, listener);
         server._port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        if (!string.IsNullOrWhiteSpace(expectedPhoneIp))
+        {
+            if (IPAddress.TryParse(expectedPhoneIp.Trim(), out var parsed))
+            {
+                server._expectedRemoteIp = parsed.IsIPv4MappedToIPv6 ? parsed.MapToIPv4() : parsed;
+            }
+            else
+            {
+                // 配置了来源限制却解析不出 IP：按拒绝全部处理，不能悄悄退化成不校验。
+                log.Warn("Transfer", $"OShare 上传服务端无法解析目标手机 IP“{expectedPhoneIp}”，拒绝所有入站连接");
+                server._expectedRemoteIp = IPAddress.None;
+            }
+        }
+
         log.Info("Transfer", $"OShare 上传服务端已启动：0.0.0.0:{server._port}（TLS 自签，等手机回连）");
         await Task.Yield();
         ct.ThrowIfCancellationRequested();
@@ -345,6 +377,14 @@ public sealed class OShareUploadServer : IAsyncDisposable
     {
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
         _log.Info("Transfer", $"OShare 上传服务端收到 TCP：{remote}");
+        if (_expectedRemoteIp is { } expected && !IsExpectedPhone(client, expected))
+        {
+            // 上传任务只等目标手机回连；其它来源（包括同网段的其它设备）直接掐断，不进 TLS。
+            _log.Warn("Transfer", $"OShare 上传服务端拒绝非目标手机来源：{remote}（期望 {expected}）");
+            client.Dispose();
+            return;
+        }
+
         try
         {
             using (client)

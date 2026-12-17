@@ -109,7 +109,7 @@ public sealed class DeviceInfo : ObservableObject
             if (SetProperty(ref _port, value))
             {
                 OnPropertyChanged(nameof(EndpointText));
-                // CanConnect / NeedPhoneAction 都依赖 SupportsLanHttp，而它看 Port
+                // CanConnect / NeedPhoneAction 依赖 SupportsLanHttp / CanDialOnet，而它们看 Port
                 OnPropertyChanged(nameof(CanConnect));
                 OnPropertyChanged(nameof(NeedPhoneAction));
             }
@@ -249,18 +249,25 @@ public sealed class DeviceInfo : ObservableObject
     public bool IsConnected => State == DeviceState.Connected;
 
     /// <summary>
-    /// 这一行该不该显示「连接」按钮：能由我们拨过去（不是手机自发起的通道）**且**当前没连上。
-    /// <para>为什么放到模型上：XAML 里没法把「SupportsLanHttp 且 非 IsConnected」两个条件直接拼起来，
-    /// 以前的做法是无论状态如何都摆一个「连接」+ 一个「断开」—— 未连接的行带着一个点了没反应的
-    /// 「断开」，已连接的行带着一个点了会撞「手机要自己发起」的「连接」，纯噪声。</para>
+    /// 是否为可由 PC 主动拨号的 ONet/SCP 手机设备（10152 是 ONet 控制口，不是 LAN HTTP）。
     /// </summary>
-    public bool CanConnect => SupportsLanHttp && !IsConnected;
+    public bool CanDialOnet =>
+        Port > 0
+        && (Port == 10152
+            || string.Equals(ServiceType, "scp.device", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// 这一行该不该显示「等手机发起」：走手机自发起通道（SDP 发现的 O+ 手机）且还没连上。
-    /// 这种设备我们拨不过去，只能等它在手机上操作。
+    /// 这一行该不该显示「连接」按钮：能由我们拨过去（LAN HTTP 或 ONet/SCP 10152）**且**当前没连上。
+    /// <para>手机 10152 不是 LAN HTTP（<see cref="SupportsLanHttp"/> 为 false），但 PC 可以主动拨
+    /// ONet 10152；以前这里只看 SupportsLanHttp，手机卡片被误判成「等待手机发起」且没有连接按钮。</para>
     /// </summary>
-    public bool NeedPhoneAction => !SupportsLanHttp && !IsConnected;
+    public bool CanConnect => (SupportsLanHttp || CanDialOnet) && !IsConnected;
+
+    /// <summary>
+    /// 这一行该不该显示「等手机发起」：确实不能由 PC 主动拨过去、且还没连上。
+    /// ONet/SCP 手机已归入 <see cref="CanConnect"/>，不再显示这句。
+    /// </summary>
+    public bool NeedPhoneAction => !CanConnect && !IsConnected;
 
     public bool IsOnline => State is DeviceState.Online or DeviceState.Connected;
 

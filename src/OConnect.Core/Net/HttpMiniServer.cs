@@ -1006,7 +1006,7 @@ public sealed class HttpMiniServer : IAsyncDisposable
 
     private async Task DispatchRequestAsync(HttpRequestContext context)
     {
-        // OPTIONS 统一直接回 204，便于局域网页面跨域预检。
+        // OPTIONS 直接回 204（不输出任何 CORS 允许头，跨域预检会被浏览器判失败）。
         if (string.Equals(context.Method, "OPTIONS", StringComparison.Ordinal))
         {
             context.WriteEmpty(204);
@@ -1610,9 +1610,9 @@ internal static class HttpWire
             .Append("\r\n");
 
         AppendHeader(builder, "Server", serverName);
-        AppendHeader(builder, "Access-Control-Allow-Origin", "*");
-        AppendHeader(builder, "Access-Control-Allow-Headers", "*");
-        AppendHeader(builder, "Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
+        // 不输出 Access-Control-Allow-Origin：内置网页与接口同源，不需要 CORS；
+        // 输出通配头会让本机浏览器里打开的任意站点都能跨域读写本服务。
+        AppendHeader(builder, "X-Content-Type-Options", "nosniff");
         AppendHeader(builder, "Connection", "close");
 
         if (!string.IsNullOrEmpty(contentType))

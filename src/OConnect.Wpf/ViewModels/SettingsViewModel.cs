@@ -101,7 +101,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 ? NoticeFullScreenBackdropPercent / 100.0
                 : Math.Clamp(S.NoticeToastBackdrop, 0.35, 1.0);
 
-            Views.NoticeToastWindow.Preview(backdrop);
+            Views.NoticeToastWindow.Preview(
+                backdrop,
+                autoHeightBeta: S.NoticeToastAutoHeightBeta,
+                maxHeight: Math.Clamp(S.NoticeToastMaxHeight, 140, 600));
         };
 
         EarbudsHost.Current.AutoDetectChanged += _ => OnPropertyChanged(nameof(AutoScanEarbuds));
@@ -319,10 +322,19 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             }
 
             Save(s => s.NoticeToastOverlay = value);
+            OnPropertyChanged(nameof(NoticeToastOverlay));
+            OnPropertyChanged(nameof(IsOverlayToastMode));
+            OnPropertyChanged(nameof(IsSystemToastMode));
             OnPropertyChanged(nameof(NoticeModeText));
             OnPropertyChanged(nameof(NoticeStyleIndex));
         }
     }
+
+    /// <summary>自绘浮层模式（设置页按它显示停留时间输入框和浮层外观）。</summary>
+    public bool IsOverlayToastMode => S.NoticeToastOverlay;
+
+    /// <summary>系统通知模式（设置页只显示系统停留时间选项，隐藏自绘浮层外观）。</summary>
+    public bool IsSystemToastMode => !S.NoticeToastOverlay;
 
     /// <summary>弹出形式：0 = 系统通知 / 1 = 应用内浮层（自绘）。设置页用这个下标切换。</summary>
     public int NoticeStyleIndex
@@ -353,8 +365,45 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     }
 
     public string NoticeModeText => S.NoticeToastOverlay
-        ? $"当前：应用内浮层（自绘卡片，停留时间 {Math.Clamp(S.NoticeToastSeconds, 2, 60)} 秒，2–60 任意填；锁屏和专注助手看不到）"
-        : "当前：系统通知（进 Windows 通知中心，跟随系统勿扰；停留时间只能选 Windows 的 5 / 15 / 30 三档）。Win11 上托盘气泡通道对普通桌面进程不可靠，实际会自动改用自绘浮层；Win10 会走系统气泡";
+        ? "应用内浮层由程序自己绘制，带手机应用图标；锁屏和专注助手看不到。"
+        : "系统通知会进 Windows 通知中心、跟随系统勿扰；Win11 上系统气泡通道不可见时会自动改用自绘浮层。";
+
+    /// <summary>自绘通知内容高度自适应（Beta，默认关闭，需手动开启）。</summary>
+    public bool NoticeToastAutoHeightBeta
+    {
+        get => S.NoticeToastAutoHeightBeta;
+        set
+        {
+            if (S.NoticeToastAutoHeightBeta == value)
+            {
+                return;
+            }
+
+            Save(s => s.NoticeToastAutoHeightBeta = value);
+            OnPropertyChanged();
+            ScheduleNoticeStylePreview();
+        }
+    }
+
+    /// <summary>自适应开启时通知窗口允许的最高高度（DIP，140–600，默认 240）。</summary>
+    public int NoticeToastMaxHeight
+    {
+        get => Math.Clamp(S.NoticeToastMaxHeight, 140, 600);
+        set
+        {
+            var height = Math.Clamp(value, 140, 600);
+            if (Math.Clamp(S.NoticeToastMaxHeight, 140, 600) == height)
+            {
+                return;
+            }
+
+            Save(s => s.NoticeToastMaxHeight = height);
+            OnPropertyChanged(nameof(NoticeToastMaxHeightText));
+            ScheduleNoticeStylePreview();
+        }
+    }
+
+    public string NoticeToastMaxHeightText => $"{NoticeToastMaxHeight} DIP";
 
     /// <summary>Windows 自己的通知显示时间（HKCU\Control Panel\Accessibility\MessageDuration），只认 5/15/30。</summary>
     public int SystemToastSecondsIndex
@@ -399,35 +448,21 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     /// <summary>
     /// 局域网 HTTP（47600）没有身份校验，是本程序唯一「任何人都能读写」的入口。
-    /// 默认关；用户要开就先把后果说清楚，开了立刻起服务，关了立刻停监听。
+    /// 功能目前整体停用（<see cref="OConnect.Core.Net.LanLinkService.FeatureEnabled"/> 为 false）：
+    /// 这里永远返回 false，忽略任何开启请求，并确保服务已停止。
     /// </summary>
     public bool AllowLanAccess
     {
-        get => S.AllowLanAccess;
+        get => false;
         set
         {
-            if (value && !S.AllowLanAccess)
+            if (S.AllowLanAccess)
             {
-                var answer = MessageBox.Show(
-                    "开启后，同一局域网内任何设备都能免密码访问这个端口：\n\n"
-                    + "· 浏览、下载、上传共享目录里的文件\n"
-                    + "· 读取、写入本机剪贴板\n"
-                    + "· 读取通知列表、往电脑推通知\n\n"
-                    + "只建议在自己家的网络里开。确定开启？",
-                    "局域网访问没有密码",
-                    MessageBoxButton.OKCancel,
-                    MessageBoxImage.Warning);
-
-                if (answer != MessageBoxResult.OK)
-                {
-                    OnPropertyChanged(nameof(AllowLanAccess));
-                    return;
-                }
+                Save(s => s.AllowLanAccess = false);
             }
 
-            Save(s => s.AllowLanAccess = value);
+            _ = ApplyLanAccessAsync(false);
             OnPropertyChanged(nameof(AllowLanAccess));
-            _ = ApplyLanAccessAsync(value);
         }
     }
 
@@ -435,7 +470,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     {
         try
         {
-            if (on)
+            if (on && OConnect.Core.Net.LanLinkService.FeatureEnabled)
             {
                 if (!_host.Lan.IsRunning)
                 {
@@ -447,7 +482,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             else
             {
                 await _host.Lan.StopAsync();
-                _host.Log.Info("Settings", "已关闭局域网访问：HTTP 端口不再监听");
+                _host.Log.Info("Settings", "局域网 HTTP 功能已停用/关闭：HTTP 端口不再监听");
             }
         }
         catch (Exception ex)
@@ -530,7 +565,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     public bool HasTrustedDevices => TrustedDevices.Count > 0;
 
-    public string TrustedEmptyText => "还没有受信任的设备。手机第一次连接时会在确认框里问一次。";
+    public string TrustedEmptyText => "还没有受信任的设备。无感连接只会自动连接受信任设备；第一次请在设备页手动选择手机，在电脑上确认身份并选择“允许并记住”。";
 
     private void RefreshTrusted()
     {
@@ -593,6 +628,23 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     {
         get => S.AutoStartDiscovery;
         set => Save(s => s.AutoStartDiscovery = value);
+    }
+
+    /// <summary>连接方式：0 = 无感连接（默认，自动发现并列出设备，只自动连接已信任设备）/ 1 = 有感连接（手动选择或输入 IP）。</summary>
+    public int ConnectionModeIndex
+    {
+        get => string.Equals(S.ConnectionMode, ConnectionModes.Manual, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        set
+        {
+            var mode = value == 1 ? ConnectionModes.Manual : ConnectionModes.Senseless;
+            if (string.Equals(S.ConnectionMode, mode, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            Save(s => s.ConnectionMode = mode);
+            OnPropertyChanged();
+        }
     }
 
     /// <summary>
