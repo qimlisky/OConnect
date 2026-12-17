@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: '版本递增：patch=小版本（修 bug） / minor=中版本（加功能） / major=大版本（不兼容）'
+        description: '版本递增：patch=修 bug / minor=小版本（加功能） / major=大版本（不兼容）'
         required: true
         default: patch
         type: choice
