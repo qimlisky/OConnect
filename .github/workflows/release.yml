@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: '版本递增：patch=小版本（修 bug） / minor=中版本（加功能） / major=大版本（不兼容）'
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: 升版本 → 编译 → 发布 Release
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码（含全部标签）
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 计算新版本号
+        id: ver
+        shell: pwsh
+        run: |
+          git fetch --tags --force
+          $latestTag = git tag --list 'v*' --sort=-v:refname | Select-Object -First 1
+          if ($latestTag) {
+            $parts = $latestTag.TrimStart('v').Split('.')
+            $cur = "$($parts[0]).$($parts[1]).$($parts[2])"
+          } else {
+            $cur = (Select-String -Path Directory.Build.props -Pattern '<Version>([^<]+)</Version>').Matches[0].Groups[1].Value
+          }
+          $v = $cur.Split('.') | ForEach-Object { [int]$_ }
+          switch ('${{ inputs.bump }}') {
+            'major' { $v[0] += 1; $v[1] = 0; $v[2] = 0 }
+            'minor' { $v[1] += 1; $v[2] = 0 }
+            default { $v[2] += 1 }
+          }
+          $new = "$($v[0]).$($v[1]).$($v[2])"
+          "version=$new" >> $env:GITHUB_OUTPUT
+          "tag=v$new" >> $env:GITHUB_OUTPUT
+          Write-Host "上一版本=$cur，递增=${{ inputs.bump }} → 新版本=$new"
+
+      - name: 写入 Directory.Build.props
+        shell: pwsh
+        run: |
+          $p = 'Directory.Build.props'
+          $text = Get-Content $p -Raw
+          $text = [regex]::Replace($text, '<Version>[^<]+</Version>', '<Version>${{ steps.ver.outputs.version }}</Version>')
+          Set-Content -Path $p -Value $text -NoNewline -Encoding utf8
+          Select-String -Path $p -Pattern '<Version>'
+
+      - name: 安装 .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 准备原生依赖（FFmpeg / libheif）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $tmp = Join-Path $env:RUNNER_TEMP 'native'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+          # libheif 1.20.2（NuGet LibHeif.Native.Runtime 的 runtimes/win-x64/native/libheif.dll）
+          #   注意 Expand-Archive 只认 .zip 扩展名，所以另存为 .zip
+          $nupkg = Join-Path $tmp 'libheif.zip'
+          curl.exe -sS -L -o $nupkg 'https://api.nuget.org/v3-flatcontainer/libheif.native.runtime/1.20.2/libheif.native.runtime.1.20.2.nupkg'
+          Expand-Archive -Path $nupkg -DestinationPath (Join-Path $tmp 'libheif') -Force
+          New-Item -ItemType Directory -Force -Path 'third_party/libheif/win-x64' | Out-Null
+          Copy-Item (Join-Path $tmp 'libheif/runtimes/win-x64/native/libheif.dll') 'third_party/libheif/win-x64/libheif.dll'
+
+          # FFmpeg 8.1 shared（BtbN FFmpeg-Builds，gpl-shared 构建）
+          $ffZip = Join-Path $tmp 'ffmpeg.zip'
+          curl.exe -sS -L -o $ffZip 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip'
+          Expand-Archive -Path $ffZip -DestinationPath (Join-Path $tmp 'ffmpeg') -Force
+          $avcodec = Get-ChildItem (Join-Path $tmp 'ffmpeg') -Recurse -Filter 'avcodec-62.dll' | Select-Object -First 1
+          if (-not $avcodec) { throw 'FFmpeg 压缩包里没找到 avcodec-62.dll' }
+          $binDir = $avcodec.DirectoryName
+          New-Item -ItemType Directory -Force -Path 'third_party/ffmpeg/bin/x64' | Out-Null
+          foreach ($name in 'avcodec-62.dll', 'avutil-60.dll', 'swscale-9.dll', 'swresample-6.dll') {
+            Copy-Item (Join-Path $binDir $name) "third_party/ffmpeg/bin/x64/$name"
+          }
+          Get-ChildItem 'third_party/ffmpeg/bin/x64', 'third_party/libheif/win-x64' | Select-Object Name, Length
+
+      - name: 发布（Release x64，框架依赖）
+        shell: pwsh
+        run: |
+          dotnet publish .\src\OConnect.Wpf\OConnect.Wpf.csproj -c Release -r win-x64 --self-contained false -o dist\OConnect
+
+      - name: 打包 zip
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.ver.outputs.version }}'
+          Compress-Archive -Path dist\OConnect -DestinationPath "dist\OConnect-v$ver-win-x64.zip" -Force
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - name: 提交版本号、打标签并推送
+        shell: pwsh
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Directory.Build.props
+          git commit -m "chore(release): ${{ steps.ver.outputs.tag }}"
+          git tag "${{ steps.ver.outputs.tag }}"
+          git push origin "HEAD:refs/heads/${{ github.ref_name }}"
+          git push origin "${{ steps.ver.outputs.tag }}"
+
+      - name: 创建 GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = '${{ steps.ver.outputs.version }}'
+          $tag = '${{ steps.ver.outputs.tag }}'
+          gh release create $tag "dist\OConnect-v$ver-win-x64.zip" --title "OConnect $tag" --generate-notes

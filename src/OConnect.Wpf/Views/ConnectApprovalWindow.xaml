@@ -1,0 +1,68 @@
+<!--
+    首次连接确认（移植自 winui3APP/Views/CastApprovalWindow.cs 的 Connection 形态，2026-11-05 定案：
+    连接许可 = 投屏许可，第一次连接问一次，勾「记住」就永久免问）。
+-->
+<Window x:Class="OConnect.Wpf.Views.ConnectApprovalWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="连接请求 · OConnect"
+        Width="420" SizeToContent="Height"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        WindowStartupLocation="CenterScreen"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale"
+        FontFamily="{StaticResource UiFontFamily}" FontSize="13">
+
+    <!-- 阴影单独一层：effect 挂在带文字的 Border 上会把整棵子树先位图化，
+         文字跟着丢 ClearType、125% 缩放下发糊 -->
+    <Grid>
+        <Border Background="{DynamicResource WindowBgBrush}"
+                BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
+                CornerRadius="12">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="28" ShadowDepth="4" Opacity="0.35" />
+            </Border.Effect>
+        </Border>
+
+        <Border Background="{DynamicResource WindowBgBrush}"
+                BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
+                CornerRadius="12" Padding="20,18">
+
+        <StackPanel>
+            <TextBlock Text="有新设备请求连接" FontSize="17" FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimaryBrush}" />
+
+            <StackPanel Margin="0,14,0,0">
+                <TextBlock x:Name="DeviceNameText" FontSize="15" FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource TextPrimaryBrush}" />
+                <TextBlock x:Name="AddressText" FontSize="12" Margin="0,3,0,0"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                <!-- 设备码（TOFU 身份簿）：同一台手机换 IP 也还是这个码，用来认人/对日志。
+                     拿不到稳定身份时整行折叠，不显示空壳。 -->
+                <TextBlock x:Name="IdentityText" FontSize="12" Margin="0,4,0,0"
+                           FontFamily="{StaticResource MonoFontFamily}"
+                           Foreground="{DynamicResource AccentBrush}" />
+            </StackPanel>
+
+            <TextBlock Margin="0,12,0,0" TextWrapping="Wrap" LineHeight="19"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
+                       Text="这台设备通过局域网请求连接。允许后，剪贴板同步、手机通知、投屏会一并向它开放；拒绝则本次连接不建立，之后它再连也不会免询问。" />
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+                <Button Content="拒绝" Style="{StaticResource GhostButton}" MinWidth="72"
+                        Click="OnDeny" />
+                <Button Content="允许一次" Style="{StaticResource GhostButton}" MinWidth="84"
+                        Margin="8,0,0,0" Click="OnAllowOnce" />
+                <Button Content="允许并记住" Style="{StaticResource AccentButton}" MinWidth="100"
+                        Margin="8,0,0,0" Click="OnAllowRemember" />
+            </StackPanel>
+
+            <TextBlock x:Name="CountdownText" Margin="0,12,0,0" FontSize="12"
+                       Foreground="{DynamicResource TextTertiaryBrush}"
+                       Text="45 秒内未选择将自动拒绝。" />
+        </StackPanel>
+        </Border>
+    </Grid>
+</Window>

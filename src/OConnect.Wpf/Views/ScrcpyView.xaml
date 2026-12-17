@@ -1,0 +1,276 @@
+<UserControl x:Class="OConnect.Wpf.Views.ScrcpyView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="{StaticResource UiFontFamily}"
+             FontSize="13">
+
+    <!--
+        scrcpy 页：对着 WinUI ScrcpyPage。
+        设备/应用列表来自 adb，参数拼接交给 ScrcpyService.BuildArguments，
+        启动/停止/输出都接真实进程；设置写回 AppSettings。
+    -->
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶部条 -->
+        <Border Grid.Row="0" Style="{StaticResource Card}" Margin="0,0,0,12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0" Grid.Row="0" Text="设备" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <ComboBox Grid.Column="1" Grid.Row="0" x:Name="DeviceBox" Style="{StaticResource Select}"
+                          ItemContainerStyle="{StaticResource SelectItem}" DisplayMemberPath="Model" />
+                <Button Grid.Column="2" Grid.Row="0" Content="刷新设备" Style="{StaticResource GhostButton}"
+                        Margin="8,0,0,0" Click="OnRefreshDevices" />
+                <Button Grid.Column="3" Grid.Row="0" Content="启动投屏" Style="{StaticResource AccentButton}"
+                        Margin="8,0,0,0" Click="OnStart" />
+                <Button Grid.Column="4" Grid.Row="0" Content="停止" Style="{StaticResource GhostButton}"
+                        Margin="8,0,0,0" Click="OnStop" />
+
+                <TextBlock Grid.Column="1" Grid.ColumnSpan="4" Grid.Row="1" x:Name="RunStateText"
+                           Text="scrcpy 未运行" Style="{StaticResource Caption}" Margin="0,6,0,0" />
+            </Grid>
+        </Border>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+
+                <!-- 显示模式 -->
+                <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Text="显示模式" Style="{StaticResource SectionTitle}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <RadioButton x:Name="MirrorMode" Content="镜像手机当前屏幕"
+                                         GroupName="ScrcpyMode" IsChecked="True"
+                                         Checked="OnModeChanged" Margin="0,0,20,0" />
+                            <RadioButton x:Name="VirtualMode" Content="新建虚拟屏"
+                                         GroupName="ScrcpyMode" Checked="OnModeChanged" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="VirtualPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="120" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="分辨率（宽 × 高）" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <TextBox x:Name="VirtualWidthBox" Style="{StaticResource InputBox}"
+                                             Width="80" Text="1920" />
+                                    <TextBlock Text="×" VerticalAlignment="Center" Margin="8,0" />
+                                    <TextBox x:Name="VirtualHeightBox" Style="{StaticResource InputBox}"
+                                             Width="80" Text="1080" />
+                                    <TextBlock Text="DPI（0 = 跟随主屏）" VerticalAlignment="Center" Margin="16,0,8,0" />
+                                    <TextBox x:Name="VirtualDpiBox" Style="{StaticResource InputBox}"
+                                             Width="70" Text="0" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                       Text="虚拟屏是手机里另开一块屏，不影响手机当前显示；应用会直接开进这块屏。尺寸必须是偶数，手机不认时画面不会变。" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 启动应用 -->
+                <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Text="启动应用" Style="{StaticResource SectionTitle}" />
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="110" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="选择应用" VerticalAlignment="Center" />
+                            <ComboBox Grid.Column="1" x:Name="AppBox" Style="{StaticResource Select}"
+                                      ItemContainerStyle="{StaticResource SelectItem}"
+                                      DisplayMemberPath="Package" />
+                            <Button Grid.Column="2" Content="从 adb 刷新" Style="{StaticResource GhostButton}"
+                                    Margin="8,0,0,0" Click="OnRefreshApps" />
+                            <Button Grid.Column="3" Content="打开应用" Style="{StaticResource GhostButton}"
+                                    Margin="8,0,0,0" Click="OnLaunchApp" />
+                        </Grid>
+                        <TextBlock x:Name="AppHint" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                   Margin="0,6,0,0" Text="未指定：启动后停在手机当前画面" />
+                        <CheckBox x:Name="ForceRestartCheck"
+                                  Content="启动前先强制重启应用（--start-app=+包名）"
+                                  Style="{StaticResource Toggle}" Margin="0,8,0,0" />
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                   Text="不勾：应用已经在跑就直接接管；勾上：先杀掉再启动，游戏可能因此崩掉。" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 画面与音频 -->
+                <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Text="画面与音频" Style="{StaticResource SectionTitle}" />
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="120" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="码率（Mbps）" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <TextBox x:Name="BitRateBox" Style="{StaticResource InputBox}" Width="80" Text="16" />
+                                <TextBlock Text="0 = scrcpy 默认（8M）" Style="{StaticResource Caption}"
+                                           VerticalAlignment="Center" Margin="10,0,0,0" />
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="120" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="最大分辨率" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <TextBox x:Name="MaxSizeBox" Style="{StaticResource InputBox}" Width="80" Text="0" />
+                                <TextBlock Text="0 = 手机原始分辨率" Style="{StaticResource Caption}"
+                                           VerticalAlignment="Center" Margin="10,0,0,0" />
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="120" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="音频编码" VerticalAlignment="Center" />
+                            <ComboBox Grid.Column="1" x:Name="AudioCodecBox" Style="{StaticResource Select}"
+                                      ItemContainerStyle="{StaticResource SelectItem}" SelectedIndex="0">
+                                <ComboBoxItem Content="默认（不指定）" Tag="" />
+                                <ComboBoxItem Content="AAC（--audio-codec=aac）" Tag="aac" />
+                                <ComboBoxItem Content="Opus（--audio-codec=opus）" Tag="opus" />
+                                <ComboBoxItem Content="FLAC（--audio-codec=flac）" Tag="flac" />
+                            </ComboBox>
+                        </Grid>
+                        <CheckBox x:Name="RequireAudioCheck"
+                                  Content="音频必须有（--require-audio）：抓不到音频就启动失败"
+                                  Style="{StaticResource Toggle}" Margin="0,8,0,0" />
+                        <CheckBox x:Name="NoAudioCheck"
+                                  Content="完全不转发手机音频（--no-audio，优先于上面两项）"
+                                  Style="{StaticResource Toggle}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 手机控制 -->
+                <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Text="手机控制（adb 指令）" Style="{StaticResource SectionTitle}" />
+                        <WrapPanel Margin="0,8,0,0">
+                            <Button Content="息屏" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Tag="shell input keyevent KEYCODE_SLEEP" Click="OnAdbCommand" />
+                            <Button Content="亮屏" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Tag="shell input keyevent KEYCODE_WAKEUP" Click="OnAdbCommand" />
+                            <Button Content="横屏" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Tag="landscape" Click="OnAdbCommand" />
+                            <Button Content="竖屏" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Tag="portrait" Click="OnAdbCommand" />
+                            <Button Content="自动旋转开" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Tag="shell settings put system accelerometer_rotation 1" Click="OnAdbCommand" />
+                            <Button Content="自动旋转关" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Tag="shell settings put system accelerometer_rotation 0" Click="OnAdbCommand" />
+                            <Button Content="返回" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Tag="shell input keyevent KEYCODE_BACK" Click="OnAdbCommand" />
+                            <Button Content="回主页" Style="{StaticResource GhostButton}" Margin="0,0,8,8"
+                                    Tag="shell input keyevent KEYCODE_HOME" Click="OnAdbCommand" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 高级选项 -->
+                <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Text="高级选项" Style="{StaticResource SectionTitle}" />
+                        <CheckBox x:Name="StayAwakeCheck" Content="保持手机唤醒（--stay-awake）"
+                                  Style="{StaticResource Toggle}" Margin="0,8,0,0" IsChecked="True" />
+                        <CheckBox x:Name="TurnScreenOffCheck" Content="启动后关掉手机屏幕（--turn-screen-off）"
+                                  Style="{StaticResource Toggle}" Margin="0,4,0,0" />
+                        <CheckBox x:Name="AlwaysOnTopCheck" Content="窗口置顶（--always-on-top）"
+                                  Style="{StaticResource Toggle}" Margin="0,4,0,0" />
+                        <CheckBox x:Name="FullscreenCheck" Content="全屏（--fullscreen）"
+                                  Style="{StaticResource Toggle}" Margin="0,4,0,0" />
+                        <CheckBox x:Name="ReadOnlyCheck" Content="只看不控（--no-control）"
+                                  Style="{StaticResource Toggle}" Margin="0,4,0,0" />
+
+                        <Grid Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="120" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="录制到文件" VerticalAlignment="Center" />
+                            <TextBox Grid.Column="1" x:Name="RecordPathBox" Style="{StaticResource InputBox}"
+                                     Margin="0,0,12,0" />
+                            <Button Grid.Column="2" Content="选择…" Style="{StaticResource GhostButton}"
+                                    Click="OnBrowseRecord" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- 运行环境 -->
+                <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Text="运行环境" Style="{StaticResource SectionTitle}" />
+                        <TextBlock x:Name="EnvironmentText" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                   Margin="0,6,0,0" />
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="120" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="scrcpy 目录" VerticalAlignment="Center" />
+                            <TextBox Grid.Column="1" x:Name="ScrcpyPathBox" Style="{StaticResource InputBox}"
+                                     Margin="0,0,10,0" />
+                            <Button Grid.Column="2" Content="应用" Style="{StaticResource GhostButton}"
+                                    Click="OnApplyScrcpyPath" />
+                        </Grid>
+                        <TextBlock x:Name="ToolPathsText" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                   Margin="0,6,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 命令行与输出 -->
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,8">
+                            <TextBlock Text="启动时执行的命令" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="复制命令" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+                                        Click="OnCopyCommand" />
+                                <Button Content="清空输出" Style="{StaticResource GhostButton}"
+                                        Click="OnClearOutput" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBox x:Name="CommandPreview" Style="{StaticResource InputBox}" IsReadOnly="True"
+                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="52" MaxHeight="90"
+                                 VerticalScrollBarVisibility="Auto" FontFamily="{StaticResource MonoFontFamily}" />
+                        <TextBox x:Name="OutputBox" Style="{StaticResource InputBox}" IsReadOnly="True"
+                                 AcceptsReturn="True" TextWrapping="NoWrap" Height="160" Margin="0,8,0,0"
+                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                                 FontFamily="{StaticResource MonoFontFamily}" FontSize="12" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <TextBlock Grid.Row="2" x:Name="StatusText" Text="scrcpy 未运行" Style="{StaticResource Caption}"
+                   Margin="0,8,0,0" TextTrimming="CharacterEllipsis" />
+    </Grid>
+</UserControl>

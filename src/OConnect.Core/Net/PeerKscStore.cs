@@ -1,0 +1,237 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using OConnect.Core.Infrastructure;
+
+namespace OConnect.Core.Net;
+
+/// <summary>
+/// 按对端 <c>deviceId</c> 持久化 SCP 的 KSC（16B）与 kscAlias（6B）。
+///
+/// 为什么必须持久化：手机 AF 层做认证时会拿**它缓存的、上一轮的** alias 来发请求
+/// （实测 13:15:47 那轮请求里的 alias 是 13:15:31 我们发的）。如果每轮随机生成，
+/// 我们按本轮 KSC 去验旧 alias 的 MAC 必然失败，手机侧也会报
+/// <c>SessionKscNotMatch</c> / <c>SessionKscAliasNotMatch</c>。
+///
+/// 落盘位置：<c>%LOCALAPPDATA%\OConnect\config\peer-ksc.json</c>（不可写时退回 exe\data\config）。
+/// 内容示例：
+/// <code>
+/// [ { "deviceId": "D4E5F6A1B2C3", "ksc": "76FB…", "alias": "<alias>", "createdAt": "…" } ]
+/// </code>
+/// </summary>
+public sealed class PeerKscStore
+{
+    private readonly object _gate = new();
+    private readonly string _path;
+    private readonly Dictionary<string, PeerKsc> _peers = new(StringComparer.OrdinalIgnoreCase);
+
+    public PeerKscStore(string? path = null)
+    {
+        _path = path ?? Path.Combine(AppPaths.ConfigDirectory, "peer-ksc.json");
+        Load();
+    }
+
+    public string FilePath => _path;
+
+    /// <summary>一条对端 KSC 记录。</summary>
+    public sealed class PeerKsc
+    {
+        [JsonPropertyName("deviceId")]
+        public string DeviceId { get; set; } = string.Empty;
+
+        [JsonPropertyName("ksc")]
+        public string Ksc { get; set; } = string.Empty;
+
+        [JsonPropertyName("alias")]
+        public string Alias { get; set; } = string.Empty;
+
+        [JsonPropertyName("createdAt")]
+        public DateTimeOffset CreatedAt { get; set; }
+
+        /// <summary>
+        /// 手机**回过 accept**（=真正接受了配对）的时刻；null = 只交换过 SyncSecure、还没得到确认。
+        ///
+        /// <para>「这次是首次配对还是要免授权重连」就靠它区分：KSC 只要跑一次 SyncSecure 就会被建出来，
+        /// 拿它当「已配对」会把首次也算进去；只有 accept 才是手机那边的确认。</para>
+        /// </summary>
+        [JsonPropertyName("confirmedAt")]
+        public DateTimeOffset? ConfirmedAt { get; set; }
+    }
+
+    /// <summary>取该对端的稳定 KSC；没有就生成一条并落盘。</summary>
+    public PeerKsc GetOrCreate(string deviceId)
+    {
+        var key = Normalize(deviceId);
+
+        lock (_gate)
+        {
+            if (_peers.TryGetValue(key, out var existing) && IsUsable(existing))
+            {
+                return existing;
+            }
+
+            var entry = new PeerKsc
+            {
+                DeviceId = key,
+                Ksc = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
+                Alias = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)),
+                CreatedAt = DateTimeOffset.Now,
+            };
+
+            _peers[key] = entry;
+            Save();
+            return entry;
+        }
+    }
+
+    /// <summary>
+    /// 该对端是否**已确认配对**（手机回过 accept）。决定重连时发
+    /// <c>"interact hello"</c> 还是 <c>"reconnect interact hello"</c>。
+    ///
+    /// <para>必须在 <see cref="GetOrCreate"/> 之前调用 —— 后者没有记录时会立刻建一条（未确认）。</para>
+    /// </summary>
+    public bool IsConfirmed(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            return _peers.TryGetValue(Normalize(deviceId), out var entry)
+                   && IsUsable(entry)
+                   && entry.ConfirmedAt is not null;
+        }
+    }
+
+    /// <summary>记「手机接受过这台 PC」—— 之后重连走 reconnect 文本、不再要授权。</summary>
+    public void MarkConfirmed(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            var key = Normalize(deviceId);
+            if (!_peers.TryGetValue(key, out var entry) || !IsUsable(entry))
+            {
+                return;
+            }
+
+            entry.ConfirmedAt = DateTimeOffset.Now;
+            Save();
+        }
+    }
+
+    /// <summary>
+    /// 按 <c>(deviceId, alias)</c> 找 KSC。
+    /// 顺序：① 同 deviceId；② 同 alias 的任意 device（对齐手机端 <c>("", alias)</c> 兜底）。
+    /// 同 deviceId 但 alias 不同时仍返回该 device 的 KSC（<paramref name="aliasMatched"/> = false），
+    /// 由调用方决定是否回 <c>AUTH_KSC_ERROR</c>。
+    /// </summary>
+    public bool TryResolve(string deviceId, ReadOnlySpan<byte> alias, out byte[] ksc, out bool aliasMatched)
+    {
+        ksc = Array.Empty<byte>();
+        aliasMatched = false;
+
+        lock (_gate)
+        {
+            if (_peers.TryGetValue(Normalize(deviceId), out var entry) && IsUsable(entry))
+            {
+                return Resolve(entry, alias, out ksc, out aliasMatched);
+            }
+
+            foreach (var candidate in _peers.Values)
+            {
+                if (IsUsable(candidate) && AliasEquals(candidate, alias))
+                {
+                    return Resolve(candidate, alias, out ksc, out aliasMatched);
+                }
+            }
+
+            return false;
+        }
+    }
+
+    private static bool Resolve(PeerKsc entry, ReadOnlySpan<byte> alias, out byte[] ksc, out bool aliasMatched)
+    {
+        ksc = Array.Empty<byte>();
+        aliasMatched = false;
+
+        try
+        {
+            ksc = Convert.FromHexString(entry.Ksc);
+            aliasMatched = AliasEquals(entry, alias);
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private static bool AliasEquals(PeerKsc entry, ReadOnlySpan<byte> alias)
+    {
+        try
+        {
+            var stored = Convert.FromHexString(entry.Alias);
+            return alias.Length == stored.Length && alias.SequenceEqual(stored);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsUsable(PeerKsc entry) => entry.Ksc.Length == 32 && entry.Alias.Length == 12;
+
+    private static string Normalize(string deviceId) => deviceId.Trim().ToUpperInvariant();
+
+    private void Load()
+    {
+        try
+        {
+            if (!File.Exists(_path))
+            {
+                return;
+            }
+
+            var json = File.ReadAllText(_path);
+            var list = JsonSerializer.Deserialize<List<PeerKsc>>(json);
+            if (list is null)
+            {
+                return;
+            }
+
+            foreach (var entry in list)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.DeviceId) && IsUsable(entry))
+                {
+                    // 旧版本文件里没有 confirmedAt：这些记录都是当年真实跑通过的老对端，
+                    // 直接按「已确认」处理 —— 否则升级后第一次重连还会被当首次、再弹一次授权。
+                    entry.ConfirmedAt ??= entry.CreatedAt == default ? DateTimeOffset.Now : entry.CreatedAt;
+                    _peers[Normalize(entry.DeviceId)] = entry;
+                }
+            }
+        }
+        catch
+        {
+            // 配置坏了不应影响启动：当作空库，下一次 GetOrCreate 会重建。
+        }
+    }
+
+    private void Save()
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(_peers.Values.ToList(), new JsonSerializerOptions { WriteIndented = true });
+            AtomicFile.WriteAllText(_path, json);
+        }
+        catch
+        {
+            // 写不进去只影响「下次重连还得重新配对」，不阻塞当前连接。
+        }
+    }
+}

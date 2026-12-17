@@ -1,0 +1,317 @@
+<UserControl x:Class="OConnect.Wpf.Views.EarbudsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ear="clr-namespace:OConnect.Wpf.Earbuds.UI.Controls"
+             FontFamily="{StaticResource UiFontFamily}"
+             FontSize="13">
+
+    <!--
+        耳机面板（快捷面板里的「耳机」格展开态）。
+        功能对着 TwsController 的浮窗来：电量三卡 / 佩戴 / 出声模式 / 空间音频 /
+        低延迟 / 音效 EQ / 查找耳机 / 多设备连接 / 固件 / 折叠 / 设置菜单 / 关于。
+        版式改成宽 300 的单列（快捷面板的宽度），不照搬 396 的双列浮窗。
+    -->
+
+    <Grid>
+        <!-- 未连接：只给状态 + 连接入口，不摆一排禁用控件 -->
+        <StackPanel x:Name="EmptySection" VerticalAlignment="Top">
+            <Border Style="{StaticResource Card}" Padding="14,12">
+                <StackPanel>
+                    <!-- 标题行右上角放「设置菜单」齿轮：原来挤在按钮行里，挤到卡片右边缘外，
+                         连 ToolTip 都飘在面板外面（2026-12-13 截图） -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock x:Name="EmptyTitle" Text="未连接到耳机" FontSize="14" FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+
+                        <Button Grid.Column="1" Content="&#xE713;" Style="{StaticResource GhostButton}"
+                                Width="28" Height="28" Padding="0"
+                                FontFamily="{StaticResource IconFontFamily}" FontSize="12"
+                                Margin="8,0,0,0" VerticalAlignment="Center" ToolTip="设置菜单"
+                                Click="OnMoreClicked" />
+                    </Grid>
+
+                    <TextBlock x:Name="EmptyHint" Text="打开耳机盒并保持在电脑附近"
+                               Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                        <Button x:Name="EmptyConnectButton" Content="连接上次的设备"
+                                Style="{StaticResource AccentButton}" Height="28" Padding="12,0"
+                                Click="OnConnectLast" Margin="0,0,8,0" />
+                        <Button Content="选择设备" Style="{StaticResource GhostButton}" Height="28" Padding="12,0"
+                                Click="OnPickDevice" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+
+        <!-- 已连接：完整控制 -->
+        <StackPanel x:Name="ContentSection" Visibility="Collapsed">
+
+            <!-- 顶部：耳机图 + 名称 + 状态 + 折叠 + 设置 -->
+            <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Border Width="44" Height="44" CornerRadius="10"
+                        Background="{DynamicResource ControlBrush}">
+                    <Image x:Name="DeviceImage" Width="36" Height="36" Stretch="Uniform" />
+                </Border>
+
+                <StackPanel Grid.Column="1" Margin="10,0,6,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="DeviceNameText" Text="耳机" FontSize="15" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock x:Name="StatusText" Text="已连接" Style="{StaticResource Caption}"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+
+                <Button x:Name="FoldButton" Grid.Column="2" Style="{StaticResource GhostButton}"
+                        Width="28" Height="28" Padding="0" FontFamily="{StaticResource IconFontFamily}"
+                        FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0"
+                        ToolTip="折叠 / 展开" Click="OnFoldClicked">
+                    <TextBlock x:Name="FoldIcon" Text="&#xE70E;" FontFamily="{StaticResource IconFontFamily}"
+                               FontSize="12" />
+                </Button>
+
+                <Button Grid.Column="3" Content="&#xE713;" Style="{StaticResource GhostButton}"
+                        Width="28" Height="28" Padding="0" FontFamily="{StaticResource IconFontFamily}"
+                        FontSize="12" VerticalAlignment="Center"
+                        ToolTip="设备 / 设置 / 关于"
+                        Click="OnMoreClicked" />
+            </Grid>
+
+            <!-- 电量 -->
+            <Border Style="{StaticResource Card}" Padding="12,10" Margin="0,0,0,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel x:Name="LeftPill" Grid.Column="0" HorizontalAlignment="Center">
+                        <TextBlock Text="左耳" Style="{StaticResource TinyText}" HorizontalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
+                            <TextBlock x:Name="LeftPercentText" Text="—" Style="{StaticResource EmphasisText}" />
+                            <TextBlock x:Name="LeftBolt" Text="&#xE945;" FontFamily="{StaticResource IconFontFamily}"
+                                       FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SuccessBrush}" Visibility="Collapsed" />
+                        </StackPanel>
+                        <ear:BatteryIcon x:Name="LeftBattery" Width="36" Height="13" Margin="0,4,0,0"
+                                         StrokeBrush="{DynamicResource TextTertiaryBrush}"
+                                         FillBrush="{DynamicResource AccentBrush}"
+                                         LowBrush="{DynamicResource DangerBrush}" />
+                    </StackPanel>
+
+                    <StackPanel x:Name="RightPill" Grid.Column="1" HorizontalAlignment="Center">
+                        <TextBlock Text="右耳" Style="{StaticResource TinyText}" HorizontalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
+                            <TextBlock x:Name="RightPercentText" Text="—" Style="{StaticResource EmphasisText}" />
+                            <TextBlock x:Name="RightBolt" Text="&#xE945;" FontFamily="{StaticResource IconFontFamily}"
+                                       FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SuccessBrush}" Visibility="Collapsed" />
+                        </StackPanel>
+                        <ear:BatteryIcon x:Name="RightBattery" Width="36" Height="13" Margin="0,4,0,0"
+                                         StrokeBrush="{DynamicResource TextTertiaryBrush}"
+                                         FillBrush="{DynamicResource AccentBrush}"
+                                         LowBrush="{DynamicResource DangerBrush}" />
+                    </StackPanel>
+
+                    <StackPanel x:Name="CasePill" Grid.Column="2" HorizontalAlignment="Center">
+                        <TextBlock Text="充电盒" Style="{StaticResource TinyText}" HorizontalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
+                            <TextBlock x:Name="CasePercentText" Text="—" Style="{StaticResource EmphasisText}" />
+                            <TextBlock x:Name="CaseBolt" Text="&#xE945;" FontFamily="{StaticResource IconFontFamily}"
+                                       FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SuccessBrush}" Visibility="Collapsed" />
+                        </StackPanel>
+                        <ear:BatteryIcon x:Name="CaseBattery" Width="36" Height="13" Margin="0,4,0,0"
+                                         StrokeBrush="{DynamicResource TextTertiaryBrush}"
+                                         FillBrush="{DynamicResource AccentBrush}"
+                                         LowBrush="{DynamicResource DangerBrush}" />
+                        <TextBlock x:Name="CaseCaption" Style="{StaticResource TinyText}"
+                                   HorizontalAlignment="Center" Margin="0,3,0,0" Visibility="Collapsed" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 折叠态：只留一排紧凑降噪，和原版浮窗一致 -->
+            <Border x:Name="CompactNoiseBar" Style="{StaticResource SegmentBar}" Margin="0,0,0,8"
+                    Visibility="Collapsed">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <RadioButton x:Name="CompactNoiseAnc" Grid.Column="0" Content="降噪" GroupName="CompactNoise"
+                                 Style="{StaticResource SegmentItem}" HorizontalAlignment="Stretch"
+                                 Click="OnNoiseAnc" />
+                    <RadioButton x:Name="CompactNoiseOff" Grid.Column="1" Content="关闭" GroupName="CompactNoise"
+                                 Style="{StaticResource SegmentItem}" HorizontalAlignment="Stretch"
+                                 Click="OnNoiseOff" />
+                    <RadioButton x:Name="CompactNoiseTrans" Grid.Column="2" Content="通透" GroupName="CompactNoise"
+                                 Style="{StaticResource SegmentItem}" HorizontalAlignment="Stretch"
+                                 Click="OnNoiseTrans" />
+                </Grid>
+            </Border>
+
+            <!-- 展开态：其余功能 -->
+            <StackPanel x:Name="DetailsSection">
+                <TextBlock x:Name="WearText" Style="{StaticResource Caption}" Margin="2,0,0,8"
+                           Visibility="Collapsed" />
+
+                <!-- 出声模式 -->
+                <StackPanel x:Name="NoiseSection" Margin="0,0,0,8">
+                    <TextBlock Text="出声模式" Style="{StaticResource CardTitle}" Margin="2,0,0,6" />
+                    <Border Style="{StaticResource SegmentBar}" HorizontalAlignment="Stretch">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <RadioButton x:Name="NoiseAnc" Grid.Column="0" Content="降噪" GroupName="Noise"
+                                         Style="{StaticResource SegmentItem}" HorizontalAlignment="Stretch"
+                                         Click="OnNoiseAnc" />
+                            <RadioButton x:Name="NoiseOff" Grid.Column="1" Content="关闭" GroupName="Noise"
+                                         Style="{StaticResource SegmentItem}" HorizontalAlignment="Stretch"
+                                         Click="OnNoiseOff" />
+                            <RadioButton x:Name="NoiseTrans" Grid.Column="2" Content="通透" GroupName="Noise"
+                                         Style="{StaticResource SegmentItem}" HorizontalAlignment="Stretch"
+                                         Click="OnNoiseTrans" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <!-- 空间音频 / 低延迟 -->
+                <Border x:Name="SpatialRow" Style="{StaticResource Card}" Padding="12,8" Margin="0,0,0,6"
+                        Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="3D 全景声" FontWeight="SemiBold" FontSize="12" />
+                                <Border x:Name="SpatialBadge" Background="{DynamicResource AccentSoftBrush}"
+                                        CornerRadius="4" Padding="4,0" Margin="6,0,0,0" Visibility="Collapsed">
+                                    <TextBlock Text="实验" FontSize="9" Foreground="{DynamicResource AccentBrush}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="头部固定，声音跟着屏幕走" Style="{StaticResource TinyText}" Margin="0,2,0,0" />
+                        </StackPanel>
+                        <CheckBox x:Name="SpatialSwitch" Grid.Column="1" Style="{StaticResource Toggle}"
+                                  VerticalAlignment="Center" Click="OnSpatialChanged" />
+                    </Grid>
+                </Border>
+
+                <Border x:Name="GameRow" Style="{StaticResource Card}" Padding="12,8" Margin="0,0,0,6"
+                        Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="低延迟游戏" FontWeight="SemiBold" FontSize="12" />
+                                <Border x:Name="GameBadge" Background="{DynamicResource AccentSoftBrush}"
+                                        CornerRadius="4" Padding="4,0" Margin="6,0,0,0" Visibility="Collapsed">
+                                    <TextBlock Text="实验" FontSize="9" Foreground="{DynamicResource AccentBrush}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="缩短音频延迟，打游戏更跟手" Style="{StaticResource TinyText}" Margin="0,2,0,0" />
+                        </StackPanel>
+                        <CheckBox x:Name="GameSwitch" Grid.Column="1" Style="{StaticResource Toggle}"
+                                  VerticalAlignment="Center" Click="OnGameChanged" />
+                    </Grid>
+                </Border>
+
+                <!-- 音效 -->
+                <StackPanel x:Name="EqSection" Margin="0,2,0,8" Visibility="Collapsed">
+                    <TextBlock Text="音效（EQ）" Style="{StaticResource CardTitle}" Margin="2,0,0,6" />
+                    <WrapPanel x:Name="EqPanel" />
+                </StackPanel>
+
+                <!-- 查找耳机 -->
+                <Button x:Name="FindButton" Style="{StaticResource GhostButton}" Height="30"
+                        HorizontalAlignment="Stretch" Margin="0,0,0,8" Visibility="Collapsed"
+                        Content="查找耳机" Click="OnFindClicked" />
+
+                <!-- 多设备 -->
+                <StackPanel x:Name="MultiSection" Margin="0,0,0,6" Visibility="Collapsed">
+                    <TextBlock Text="多设备连接" Style="{StaticResource CardTitle}" Margin="2,0,0,6" />
+                    <ItemsControl x:Name="MultiList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource ListRow}" Margin="0,0,0,4" Padding="10,6">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <TextBlock Text="{Binding StatusText}" Style="{StaticResource TinyText}" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="{Binding ActionText}" Height="24" Padding="10,0"
+                                                Style="{StaticResource GhostButton}" FontSize="11"
+                                                Tag="{Binding Mac}" Click="OnMultiConnectClicked" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <TextBlock x:Name="FirmwareText" Style="{StaticResource TinyText}" Margin="2,2,0,0"
+                           Visibility="Collapsed" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- 关于（覆盖整块，和原版浮窗的 AboutPanel 一致） -->
+        <Grid x:Name="AboutSection" Background="{DynamicResource WindowBgBrush}" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Button Content="&#xE72B; 返回" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
+                    Height="28" Padding="8,0" FontSize="12" Click="OnAboutBack" />
+
+            <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,12">
+                <Image x:Name="AboutIcon" Width="96" Height="96" Stretch="Uniform" />
+                <TextBlock Text="TwsController" FontSize="16" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center"
+                           Margin="0,10,0,0" />
+                <TextBlock x:Name="AboutVersionText" Style="{StaticResource Caption}"
+                           HorizontalAlignment="Center" Margin="0,4,0,0" />
+                <TextBlock x:Name="AboutAuthorText" Style="{StaticResource Caption}"
+                           HorizontalAlignment="Center" Margin="0,2,0,0" />
+                <TextBlock x:Name="AboutCreditText" Style="{StaticResource TinyText}" TextWrapping="Wrap"
+                           TextAlignment="Center" MaxWidth="260" HorizontalAlignment="Center" Margin="0,10,0,0" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 操作反馈（查找响铃、EQ 已切换这类短提示） -->
+        <Border x:Name="ToastBorder" Background="{DynamicResource FlyoutBrush}"
+                BorderBrush="{DynamicResource CardStrokeBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="8,5" Margin="0,6,0,0"
+                VerticalAlignment="Bottom" Visibility="Collapsed">
+            <TextBlock x:Name="ToastText" Style="{StaticResource Caption}" TextWrapping="Wrap" />
+        </Border>
+    </Grid>
+</UserControl>

@@ -1,0 +1,166 @@
+<Window x:Class="OConnect.Wpf.Shell.ShellWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="互联"
+        Width="960" Height="640"
+        MinWidth="820" MinHeight="540"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        ResizeMode="CanResize"
+        Background="{DynamicResource WindowBgBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        FontFamily="{StaticResource UiFontFamily}"
+        FontSize="13"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        StateChanged="OnWindowStateChanged">
+
+    <!--
+        CaptionHeight=0：整条标题栏交给自绘，系统不再插一个看不见的标题区。
+        ResizeBorderThickness=6：边框不可见，但外沿 6px 仍能拖拽改变窗口大小。
+        CornerRadius=0：圆角交给 DWM（DWMWA_WINDOW_CORNER_PREFERENCE），
+        WindowChrome 自己画的圆角在最大化时会露出白角，不如不画。
+    -->
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="0"
+                            ResizeBorderThickness="6"
+                            GlassFrameThickness="0"
+                            CornerRadius="0"
+                            UseAeroCaptionButtons="False" />
+    </shell:WindowChrome.WindowChrome>
+
+    <Border x:Name="WindowRoot"
+            Background="{DynamicResource WindowBgBrush}"
+            BorderBrush="{DynamicResource WindowStrokeBrush}"
+            BorderThickness="1">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="40" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- ======================= 标题栏 ======================= -->
+            <Grid Grid.Row="0" Background="{DynamicResource TitleBarBrush}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 拖拽区：整列铺满（Border 默认拉伸），双击最大化由代码处理 -->
+                <Border Grid.Column="0"
+                        Background="Transparent"
+                        MouseLeftButtonDown="OnTitleBarMouseLeftButtonDown"
+                        MouseMove="OnTitleBarMouseMove"
+                        MouseLeftButtonUp="OnTitleBarMouseLeftButtonUp">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="NavToggleButton"
+                                Style="{StaticResource TitleBarButton}"
+                                Width="36" Height="32" Margin="6,0,2,0"
+                                FontSize="12"
+                                Content="&#xE700;"
+                                ToolTip="收起 / 展开导航"
+                                AutomationProperties.Name="收起或展开导航"
+                                Click="OnNavToggleClick" />
+                        <!-- 标题栏图标用我们自己打包进来的 AppIcon（蓝色人物），不再画占位方块 -->
+                        <Image x:Name="TitleBarIcon"
+                               Width="20" Height="20"
+                               Margin="16,0,10,0"
+                               VerticalAlignment="Center"
+                               Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality" />
+                        <TextBlock Text="互联"
+                                   FontSize="13" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal"
+                            VerticalAlignment="Center" Margin="0,0,6,0">
+                    <Button x:Name="QuickPanelButton"
+                            Style="{StaticResource TitleBarButton}"
+                            Width="36" FontSize="12"
+                            Content="&#xE8A9;"
+                            ToolTip="快捷面板（文件 / 投屏 / 耳机 / 通知）"
+                            AutomationProperties.Name="打开快捷面板"
+                            Click="OnQuickPanelClick" />
+                    <Button x:Name="ThemeButton"
+                            Style="{StaticResource TitleBarButton}"
+                            Width="36" FontSize="12"
+                            Content="&#xE706;"
+                            ToolTip="切换深色 / 浅色"
+                            AutomationProperties.Name="切换深色或浅色主题"
+                            Click="OnThemeClick" />
+                    <Button Style="{StaticResource TitleBarButton}"
+                            Content="&#xE921;" ToolTip="最小化" AutomationProperties.Name="最小化"
+                            Click="OnMinimizeClick" />
+                    <Button x:Name="MaxButton"
+                            Style="{StaticResource TitleBarButton}"
+                            Content="&#xE922;" ToolTip="最大化" AutomationProperties.Name="最大化"
+                            Click="OnMaximizeClick" />
+                    <Button Style="{StaticResource CloseButton}"
+                            Content="&#xE8BB;" ToolTip="关闭" AutomationProperties.Name="关闭窗口"
+                            Click="OnCloseClick" />
+                </StackPanel>
+            </Grid>
+
+            <!-- ======================= 主体 ======================= -->
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="NavColumn" Width="150" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0"
+                        Background="{DynamicResource NavBgBrush}"
+                        BorderBrush="{DynamicResource DividerBrush}"
+                        BorderThickness="0,0,1,0">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- 导航项在代码里按表生成，避免七段几乎相同的 XAML -->
+                        <ScrollViewer Grid.Row="0"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      Margin="0,8,0,0">
+                            <StackPanel x:Name="NavPanel" />
+                        </ScrollViewer>
+
+                        <StackPanel Grid.Row="1" Margin="0,4,0,0">
+                            <RadioButton x:Name="SettingsNav"
+                                         Style="{StaticResource NavItem}"
+                                         GroupName="Nav"
+                                         Tag="settings"
+                                         Checked="OnNavChecked">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path x:Name="SettingsIcon"
+                                          Data="{StaticResource Ic.Settings}"
+                                          Width="16" Height="16" Stretch="None"
+                                          StrokeThickness="1.3"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Margin="0,0,12,0"
+                                          VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SettingsLabel" Text="设置" FontSize="14" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
+                            <TextBlock x:Name="VersionText"
+                                       Text="WPF · 0.2"
+                                       Style="{StaticResource Caption}"
+                                       FontSize="11"
+                                       Margin="16,6,12,14" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <ContentControl x:Name="ContentHost" Grid.Column="1" Margin="28,20,28,16" />
+            </Grid>
+        </Grid>
+    </Border>
+</Window>
+

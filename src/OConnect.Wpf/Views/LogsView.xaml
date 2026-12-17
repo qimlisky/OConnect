@@ -1,0 +1,162 @@
+<UserControl x:Class="OConnect.Wpf.Views.LogsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:core="clr-namespace:OConnect.Core.Infrastructure;assembly=OConnect.Core"
+             xmlns:host="clr-namespace:OConnect.Wpf.Hosting"
+             mc:Ignorable="d"
+             d:DesignWidth="760" d:DesignHeight="900"
+             FontFamily="{StaticResource UiFontFamily}"
+             FontSize="13">
+
+    <!--
+        日志页 —— 对照 winui3APP\Views\LogPage.xaml 一比一复刻，数据接 Core 的 LogService：
+          页头（日志 + 日志文件路径）→ 工具条（级别下拉 / 条数 / 自动滚动 / 复制 / 清空 / 打开文件 / 只看程序 / 导出诊断）
+          → 等宽日志表（时间 / 级别 / 类别 / 内容）。级别配色：Info 主色、Warn 橙、Error 红、Debug 弱化。
+    -->
+
+    <UserControl.Resources>
+        <host:LogLevelTextConverter x:Key="LevelText" />
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock Text="日志" Style="{StaticResource PageTitle}" />
+            <TextBlock Text="{Binding LogPathText}" Style="{StaticResource PageSubtitle}"
+                       TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+
+        <!-- 工具条 -->
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="12,8" Margin="0,0,0,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0" Text="级别" VerticalAlignment="Center" Margin="0,0,8,0" />
+
+                <ComboBox x:Name="LevelFilter" Grid.Column="1" Style="{StaticResource Select}" Width="120"
+                          SelectedIndex="2" SelectionChanged="OnLevelFilterChanged"
+                          ToolTip="默认只看告警和错误；选「全部」即关闭这层过滤"
+                          ItemContainerStyle="{StaticResource SelectItem}">
+                    <ComboBoxItem Content="全部" />
+                    <ComboBoxItem Content="Info 以上" />
+                    <ComboBoxItem Content="告警以上" />
+                    <ComboBoxItem Content="仅错误" />
+                </ComboBox>
+
+                <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           VerticalAlignment="Center" Margin="8,0,0,0" />
+
+                <ToggleButton x:Name="AutoScroll" Grid.Column="3" Style="{StaticResource ToggleChip}"
+                              Content="自动滚动" IsChecked="True" Margin="0,0,6,0" />
+                <Button Grid.Column="4" Style="{StaticResource GhostButton}" Height="26" Padding="8,0"
+                        Content="复制" Click="OnCopy" Margin="0,0,6,0" />
+                <Button Grid.Column="5" Style="{StaticResource GhostButton}" Height="26" Padding="8,0"
+                        Content="清空" Click="OnClear" Margin="0,0,6,0" />
+                <Button Grid.Column="6" Style="{StaticResource GhostButton}" Height="26" Padding="8,0"
+                        Content="打开文件" Click="OnOpenFile" Margin="0,0,6,0" />
+                <ToggleButton x:Name="OnlyProgram" Grid.Column="7" Style="{StaticResource ToggleChip}"
+                              Content="只看程序" ToolTip="只显示 Health / Crash 两类：卡顿、慢动作、异常、崩溃"
+                              IsChecked="False" Click="OnOnlyProgramChanged" Margin="0,0,6,0" />
+                <Button Grid.Column="8" Style="{StaticResource GhostButton}" Height="26" Padding="8,0"
+                        Content="导出诊断"
+                        Click="OnExport"
+                        ToolTip="把最近的日志打包到桌面，出问题直接发这个文件" />
+            </Grid>
+        </Border>
+
+        <!-- 日志表 -->
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0,4">
+            <Grid>
+                <ListBox x:Name="LogList" ItemsSource="{Binding Rows}" Margin="0,2"
+                         Background="Transparent" BorderThickness="0" Padding="0"
+                         HorizontalContentAlignment="Stretch"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.CanContentScroll="True">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Focusable" Value="False" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <ContentPresenter />
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Margin="8,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <TextBlock Grid.Column="0" Text="{Binding TimeText}"
+                                           Style="{StaticResource MonoValue}"
+                                           Foreground="{DynamicResource TextTertiaryBrush}" />
+
+                                <TextBlock Grid.Column="1" Text="{Binding Level, Converter={StaticResource LevelText}}"
+                                           Margin="10,0,0,0">
+                                    <TextBlock.Style>
+                                        <!-- 配色照原版 LogRow：INFO 蓝 / WARN 琥珀 / ERROR 红 / DEBUG 灰 -->
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource MonoValue}">
+                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                            <Setter Property="Foreground" Value="{DynamicResource LogInfoBrush}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Level}" Value="{x:Static core:LogLevel.Debug}">
+                                                    <Setter Property="Foreground" Value="{DynamicResource LogDebugBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Level}" Value="{x:Static core:LogLevel.Warn}">
+                                                    <Setter Property="Foreground" Value="{DynamicResource LogWarnBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Level}" Value="{x:Static core:LogLevel.Error}">
+                                                    <Setter Property="Foreground" Value="{DynamicResource LogErrorBrush}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+
+                                <TextBlock Grid.Column="2" Text="{Binding Category}"
+                                           Style="{StaticResource MonoValue}"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           MinWidth="72" Margin="10,0,0,0" />
+
+                                <TextBlock Grid.Column="3" Text="{Binding Message}"
+                                           Style="{StaticResource MonoValue}"
+                                           Margin="10,0,0,0" TextWrapping="NoWrap"
+                                           TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

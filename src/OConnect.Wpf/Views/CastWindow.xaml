@@ -1,0 +1,29 @@
+<!--
+    投屏显示窗。
+    Topmost 只用于「刚创建时抢一次前台」：上屏后由 CastWindow.OnLoaded 清掉，
+    否则一直压在别的窗口上面，用户想切走都切不走（2026-12-14 反馈「投屏卡着了」）。
+-->
+<Window x:Class="OConnect.Wpf.Views.CastWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="投屏 · OConnect"
+        Background="#111111"
+        WindowStartupLocation="Manual"
+        Topmost="True"
+        ShowInTaskbar="True"
+        ResizeMode="CanResizeWithGrip"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        FontFamily="{StaticResource UiFontFamily}">
+    <Grid x:Name="RootGrid">
+        <!--
+            上屏是每帧 8MB 的 BGRA 位图。窗口尺寸和视频不一致时 WPF 每帧都要缩放这张图，
+            默认的 Linear/Fant 质量档在软件缩放路径下很贵；投屏画面用 LowQuality（双线性）肉眼几乎无差别，
+            但缩放开销小一截（2026-12-14 继续优化卡顿）。
+        -->
+        <Image x:Name="FrameImage" Stretch="Uniform"
+               RenderOptions.BitmapScalingMode="LowQuality" />
+        <TextBlock x:Name="HintText" Text="正在等待手机画面…" Foreground="#CCFFFFFF"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="14" />
+    </Grid>
+</Window>

@@ -1,0 +1,22 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        手绘补充图标。规格与 ArkeIcons.xaml 保持一致：16x16 网格、描边 1.3、圆头圆角，
+        只给 Color 靠 Stroke、不要设 Fill。
+
+        为什么不用 Arke 原图标：
+        - 传输任务：Arke 的 tray.svg 靠一块 fill="black" 的实心小方块表达「托盘」，转成描边几何后
+          那块实心会丢，只剩一个怪形状，所以换成上下双向箭头（⇅）。
+        - 投屏：Arke 只有 fullscreen（四个角，像裁切框）和 preview（侧栏面板），都不是「投到电脑」，
+          这里画一台显示器。
+        - 通知：Arke 没有铃铛，最接近的 info 是「关于」语义，画一个铃铛。
+    -->
+
+    <Geometry x:Key="Ic.Bell">M8 2.5 A3.4,3.4 0 0 1 11.4,5.9 V8.5 L12.5,10.6 H3.5 L4.6,8.5 V5.9 A3.4,3.4 0 0 1 8,2.5 Z M6.5,12.7 A1.6,1.6 0 0 0 9.5,12.7</Geometry>
+
+    <Geometry x:Key="Ic.Cast">M3.2,3.2 H12.8 A1.2,1.2 0 0 1 14,4.4 V9.1 A1.2,1.2 0 0 1 12.8,10.3 H3.2 A1.2,1.2 0 0 1 2,9.1 V4.4 A1.2,1.2 0 0 1 3.2,3.2 Z M8,10.3 V12.6 M5.6,12.6 H10.4</Geometry>
+
+    <Geometry x:Key="Ic.Transfer">M5.5,13 V3.6 M3.6,5.5 L5.5,3.6 L7.4,5.5 M10.5,3 V12.4 M8.6,10.5 L10.5,12.4 L12.4,10.5</Geometry>
+
+</ResourceDictionary>
