@@ -83,6 +83,9 @@ public static class HealthLog
 
     private static void Write(string level, string kind, string text, bool mirror)
     {
+        // Release 构建脱敏（异常消息里可能带本机路径/地址）；Debug 原样保留。
+        text = LogSensitive.Sanitize(text);
+
         var key = level + "|" + kind + "|" + (text.Length > 48 ? text[..48] : text);
         string line;
         var suppressed = 0;

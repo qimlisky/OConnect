@@ -332,6 +332,10 @@ public sealed class LogService
         // 「日志」页永远是 0 条，出了现场连自己看都看不到（2026-12-15 实测）。
         var saveToFile = alwaysKeep || Filter.Allows(category, level);
 
+        // Release 构建统一脱敏：IP、长 hex（密钥/设备码/摘要）、本机路径一律不落日志；
+        // Debug 构建 Enabled=true 时原样保留（开关见 LogSensitive，只能在代码里改）。
+        message = LogSensitive.Sanitize(message);
+
         if (message.Length > MaxMessageChars)
         {
             var original = message.Length;

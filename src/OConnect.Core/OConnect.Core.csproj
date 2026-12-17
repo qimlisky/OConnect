@@ -30,6 +30,10 @@
          「裸 Opus 包 → PCM」通路，只能靠它。
          2026-11-06 由用户拍板引入（第二个 NuGet 包）。 -->
     <PackageReference Include="Concentus" Version="2.2.2" />
+
+    <!-- ProtectedData：DPAPI（CryptProtectData）托管封装，仅用于把 peer-ksc.json 里的会话密钥
+         按当前 Windows 用户加密落盘（方案见 docs-private/会话密钥加密方案.md）。 -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
   </ItemGroup>
 
 </Project>

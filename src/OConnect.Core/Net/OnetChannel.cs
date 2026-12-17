@@ -901,6 +901,11 @@ public sealed class OnetChannel : IDisposable
 
     private static bool ReadAfFrameDumpEnabled()
     {
+        if (!LogSensitive.Enabled)
+        {
+            return false;   // Release：不落任何 AF 帧/密钥转储（环境变量也打不开）
+        }
+
         var value = Environment.GetEnvironmentVariable("OCONNECT_AF_DUMP");
         if (string.IsNullOrWhiteSpace(value))
         {
@@ -935,7 +940,7 @@ public sealed class OnetChannel : IDisposable
     /// <summary>全量落盘一帧加密上行（失败静默，绝不影响业务）。格式见 <see cref="UplinkDumpFile"/>。</summary>
     private static void DumpUplinkFrame(byte[] payload, int length)
     {
-        if (UplinkDumpFile is null || payload.Length < 11)
+        if (UplinkDumpFile is null || !LogSensitive.Enabled || payload.Length < 11)
         {
             return;
         }
@@ -1017,7 +1022,7 @@ public sealed class OnetChannel : IDisposable
     /// </summary>
     private static void DumpAfCipherKeys(string peer, byte[] qcqs, byte[] ksc)
     {
-        if (!AfFrameDumpEnabled)
+        if (!AfFrameDumpEnabled || !LogSensitive.Enabled)
         {
             return;
         }
@@ -2834,7 +2839,7 @@ public sealed class OnetChannel : IDisposable
         {
             // 手机剪贴板走这条：密文解出 → clipboard_data → 写本机剪贴板。
             _log.Info("ONet", $"[CLIP] 从密文解出手机剪贴板（{peer}，{frameLength}B，{remoteCl.Length} 字，{via}）："
-                              + Truncate(remoteCl.Replace("\r", " ").Replace("\n", " "), 120));
+                              + LogSensitive.Text(Truncate(remoteCl.Replace("\r", " ").Replace("\n", " "), 120)));
             RemoteClipboardTextReceived?.Invoke(remoteCl);
             return;
         }
@@ -2900,7 +2905,7 @@ public sealed class OnetChannel : IDisposable
             else if (notice is not null)
             {
                 _log.Info("ONet", $"[NOTICE] 手机推来通知（{peer}，{via}）："
-                                  + $"{notice.AppName} / {notice.Title} / {Truncate(notice.Text.Replace("\n", " "), 80)}");
+                                  + LogSensitive.Text($"{notice.AppName} / {notice.Title} / {Truncate(notice.Text.Replace("\n", " "), 80)}"));
 
                 // [!!!] 2026-11-20 21:50 —— 解析成功但界面上什么都没有，说明抛事件这一环没落地。
                 //   这里显式检查订阅者数量并落一行日志：有订阅者 = 后面的上屏失败（托盘/通知中心），
@@ -3021,6 +3026,11 @@ public sealed class OnetChannel : IDisposable
     /// </summary>
     private void DumpNoticeRaw(string peer, string via, int frameLength, string text, string why)
     {
+        if (!LogSensitive.Enabled)
+        {
+            return;   // Release：通知原文（可能含聊天内容）不落盘
+        }
+
         try
         {
             lock (_noticeRawGate)
@@ -3460,7 +3470,7 @@ public sealed class OnetChannel : IDisposable
                         && remoteCl.Length > 0)
                     {
                         _log.Info("ONet", $"[CLIP] 收到手机剪贴板（{peer}，{remoteCl.Length} 字）："
-                                          + Truncate(remoteCl.Replace("\r", " ").Replace("\n", " "), 120));
+                                          + LogSensitive.Text(Truncate(remoteCl.Replace("\r", " ").Replace("\n", " "), 120)));
                         RemoteClipboardTextReceived?.Invoke(remoteCl);
                     }
                 }
@@ -5524,7 +5534,7 @@ public sealed class OnetChannel : IDisposable
             if (af.OdmfKeySends == 1)
             {
                 _log.Info("ONet", $"  odmf_auth_info 原文（{Odmf.BuildAuthInfoJson().Length}B）："
-                                  + Odmf.BuildAuthInfoJson().Replace("\n", "\\n"));
+                                  + LogSensitive.Text(Odmf.BuildAuthInfoJson().Replace("\n", "\\n")));
             }
             return true;
         }
@@ -6015,7 +6025,7 @@ public sealed class OnetChannel : IDisposable
             // 整条报文留一行（截断）：手机侧任何一环判失败都是静默的，只能靠它对照。
             // 判据：value 里必须同时有 "crossdeviceClipboardVersion":"1000" 和 "source":"windows"。
             var shown = payload.Length > 320 ? payload[..320] + "…" : payload;
-            _log.Info("ONet", $"已发 clipboard_data（{text.Length} 字）：{ClipboardPreview(text)}\n    {shown}");
+            _log.Info("ONet", $"已发 clipboard_data（{text.Length} 字）：{LogSensitive.Text(ClipboardPreview(text))}\n    {LogSensitive.Text(shown)}");
             return true;
         }
         catch (Exception ex)
@@ -8033,7 +8043,7 @@ public sealed class OnetChannel : IDisposable
         {
             // 对端发来它自己的 ksc/kscAlias。[*] 不能回显对端的（手机会报 "Alias is duplicate" 并卡住配对），
             // 必须回我们自己的一对；对端会把它们存进 KSC 库，重连时用来比对（SessionKscNotMatch）。
-            _log.Info("ONet", $"对端 SyncSecure：deviceId={sync.DeviceId} ksc={Hex(sync.Ksc)} kscAlias={Hex(sync.KscAlias)}");
+            _log.Info("ONet", $"对端 SyncSecure：deviceId={LogSensitive.Hex(sync.DeviceId)} ksc={LogSensitive.Hex(sync.Ksc)} kscAlias={LogSensitive.Hex(sync.KscAlias)}");
 
             // [*] 必须持久化、且长期复用同一对。实测手机会拿**上一轮**我们发的 alias 来做 AF 认证
             //   （13:15:47 那轮用的是 13:15:31 的 alias）；每轮随机生成会让 MAC 永远对不上。
@@ -8073,7 +8083,7 @@ public sealed class OnetChannel : IDisposable
 
             var reply = OnetCodec.BuildScpSyncSecure(LocalDeviceId, ksc, kscAlias);
             await SendSecureAsync(stream, MyCipherDirection, reply, ct).ConfigureAwait(false);
-            _log.Info("ONet", $"已回 SyncSecure：本机 deviceId={LocalDeviceId} ksc={Hex(ksc)} kscAlias={Hex(kscAlias)}（按对端 {sync.DeviceId} 持久化）");
+            _log.Info("ONet", $"已回 SyncSecure：本机 deviceId={LogSensitive.Hex(LocalDeviceId)} ksc={LogSensitive.Hex(ksc)} kscAlias={LogSensitive.Hex(kscAlias)}（按对端 {LogSensitive.Hex(sync.DeviceId)} 持久化）");
             return;
         }
 

@@ -34,6 +34,8 @@ jobs:
       - name: 计算新版本号
         id: ver
         shell: pwsh
+        env:
+          BUMP: ${{ inputs.bump }}
         run: |
           git fetch --tags --force
           $latestTag = git tag --list 'v*' --sort=-v:refname | Select-Object -First 1
@@ -44,7 +46,7 @@ jobs:
             $cur = (Select-String -Path Directory.Build.props -Pattern '<Version>([^<]+)</Version>').Matches[0].Groups[1].Value
           }
           $v = $cur.Split('.') | ForEach-Object { [int]$_ }
-          switch ('${{ inputs.bump }}') {
+          switch ($env:BUMP) {
             'major' { $v[0] += 1; $v[1] = 0; $v[2] = 0 }
             'minor' { $v[1] += 1; $v[2] = 0 }
             default { $v[2] += 1 }
@@ -52,7 +54,7 @@ jobs:
           $new = "$($v[0]).$($v[1]).$($v[2])"
           "version=$new" >> $env:GITHUB_OUTPUT
           "tag=v$new" >> $env:GITHUB_OUTPUT
-          Write-Host "上一版本=$cur，递增=${{ inputs.bump }} → 新版本=$new"
+          Write-Host "上一版本=$cur，递增=$env:BUMP → 新版本=$new"
 
       - name: 写入 Directory.Build.props
         shell: pwsh
@@ -76,17 +78,27 @@ jobs:
           $tmp = Join-Path $env:RUNNER_TEMP 'native'
           New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
-          # libheif 1.20.2（NuGet LibHeif.Native.Runtime 的 runtimes/win-x64/native/libheif.dll）
+          function Get-Checked([string]$url, [string]$dest, [string]$expectedSha256) {
+            curl.exe -fsSL -o $dest $url
+            if ($LASTEXITCODE -ne 0) { throw "下载失败（exit=$LASTEXITCODE）：$url" }
+            $actual = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expectedSha256.ToLowerInvariant()) {
+              throw "SHA-256 不匹配：$url`n  期望=$expectedSha256`n  实际=$actual"
+            }
+            Write-Host "[OK] $([IO.Path]::GetFileName($dest)) sha256=$actual"
+          }
+
+          # libheif 1.20.2（固定版本 NuGet LibHeif.Native.Runtime 的 runtimes/win-x64/native/libheif.dll）
           #   注意 Expand-Archive 只认 .zip 扩展名，所以另存为 .zip
           $nupkg = Join-Path $tmp 'libheif.zip'
-          curl.exe -sS -L -o $nupkg 'https://api.nuget.org/v3-flatcontainer/libheif.native.runtime/1.20.2/libheif.native.runtime.1.20.2.nupkg'
+          Get-Checked 'https://api.nuget.org/v3-flatcontainer/libheif.native.runtime/1.20.2/libheif.native.runtime.1.20.2.nupkg' $nupkg 'fcd59e16e4a59871d811fe73b7bc0503f17ebe8f3de28ddd2f626172cdacd989'
           Expand-Archive -Path $nupkg -DestinationPath (Join-Path $tmp 'libheif') -Force
           New-Item -ItemType Directory -Force -Path 'third_party/libheif/win-x64' | Out-Null
           Copy-Item (Join-Path $tmp 'libheif/runtimes/win-x64/native/libheif.dll') 'third_party/libheif/win-x64/libheif.dll'
 
-          # FFmpeg 8.1 shared（BtbN FFmpeg-Builds，gpl-shared 构建）
+          # FFmpeg 8.1（BtbN FFmpeg-Builds 固定日期标签 autobuild-2026-12-16-13-58，gpl-shared 构建）
           $ffZip = Join-Path $tmp 'ffmpeg.zip'
-          curl.exe -sS -L -o $ffZip 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip'
+          Get-Checked 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-16-13-58/ffmpeg-n8.1.4-41-gffe6cbcbb3-win64-gpl-shared-8.1.zip' $ffZip '138dc7690e8e3c5aa07ee1560d7aa74686729be0367b90c8cbbbc5e2c7b6c6c7'
           Expand-Archive -Path $ffZip -DestinationPath (Join-Path $tmp 'ffmpeg') -Force
           $avcodec = Get-ChildItem (Join-Path $tmp 'ffmpeg') -Recurse -Filter 'avcodec-62.dll' | Select-Object -First 1
           if (-not $avcodec) { throw 'FFmpeg 压缩包里没找到 avcodec-62.dll' }
@@ -111,13 +123,15 @@ jobs:
 
       - name: 提交版本号、打标签并推送
         shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add Directory.Build.props
           git commit -m "chore(release): ${{ steps.ver.outputs.tag }}"
           git tag "${{ steps.ver.outputs.tag }}"
-          git push origin "HEAD:refs/heads/${{ github.ref_name }}"
+          git push origin "HEAD:refs/heads/$env:REF_NAME"
           git push origin "${{ steps.ver.outputs.tag }}"
 
       - name: 创建 GitHub Release

@@ -96,9 +96,9 @@ public static class Breadcrumbs
     }
 
     private static string Format(string tag, string? detail)
-        => string.IsNullOrEmpty(detail)
+        => LogSensitive.Sanitize(string.IsNullOrEmpty(detail)
             ? $"{DateTime.Now:HH:mm:ss.fff} {tag}"
-            : $"{DateTime.Now:HH:mm:ss.fff} {tag} {detail}";
+            : $"{DateTime.Now:HH:mm:ss.fff} {tag} {detail}");
 
     private static void WriterLoop()
     {

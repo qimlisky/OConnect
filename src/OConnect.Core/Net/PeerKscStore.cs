@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OConnect.Core.Infrastructure;
@@ -13,13 +15,17 @@ namespace OConnect.Core.Net;
 /// <c>SessionKscNotMatch</c> / <c>SessionKscAliasNotMatch</c>。
 ///
 /// 落盘位置：<c>%LOCALAPPDATA%\OConnect\config\peer-ksc.json</c>（不可写时退回 exe\data\config）。
-/// 内容示例：
-/// <code>
-/// [ { "deviceId": "D4E5F6A1B2C3", "ksc": "76FB…", "alias": "<alias>", "createdAt": "…" } ]
-/// </code>
+/// 文件内容为 DPAPI 密文（<c>OConnect.KSC.DPAPI.v1:</c> + base64），密钥绑定当前 Windows 用户；
+/// 旧版明文 JSON 文件在首次加载时自动读出并重写为密文。
 /// </summary>
 public sealed class PeerKscStore
 {
+    /// <summary>密文文件头；新版文件一律以它开头，后面跟 DPAPI 密文的 base64。</summary>
+    private const string ProtectedPrefix = "OConnect.KSC.DPAPI.v1:";
+
+    /// <summary>DPAPI 附加熵（防止同用户下别的程序拿同一密文直接 CryptUnprotectData 解出）。</summary>
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("OConnect.peer-ksc.v1");
+
     private readonly object _gate = new();
     private readonly string _path;
     private readonly Dictionary<string, PeerKsc> _peers = new(StringComparer.OrdinalIgnoreCase);
@@ -198,7 +204,23 @@ public sealed class PeerKscStore
                 return;
             }
 
-            var json = File.ReadAllText(_path);
+            var raw = File.ReadAllText(_path).Trim();
+            var migratedFromPlaintext = false;
+            string json;
+
+            if (raw.StartsWith(ProtectedPrefix, StringComparison.Ordinal))
+            {
+                var blob = Convert.FromBase64String(raw[ProtectedPrefix.Length..]);
+                var plain = ProtectedData.Unprotect(blob, Entropy, DataProtectionScope.CurrentUser);
+                json = Encoding.UTF8.GetString(plain);
+            }
+            else
+            {
+                // 旧版明文 JSON：照读，读完立刻重写为 DPAPI 密文（迁移）。
+                json = raw;
+                migratedFromPlaintext = raw.StartsWith("[", StringComparison.Ordinal);
+            }
+
             var list = JsonSerializer.Deserialize<List<PeerKsc>>(json);
             if (list is null)
             {
@@ -215,10 +237,15 @@ public sealed class PeerKscStore
                     _peers[Normalize(entry.DeviceId)] = entry;
                 }
             }
+
+            if (migratedFromPlaintext && _peers.Count > 0)
+            {
+                Save();
+            }
         }
         catch
         {
-            // 配置坏了不应影响启动：当作空库，下一次 GetOrCreate 会重建。
+            // 配置坏了/换用户后解不开不应影响启动：当作空库，下一次 GetOrCreate 会重建。
         }
     }
 
@@ -227,7 +254,8 @@ public sealed class PeerKscStore
         try
         {
             var json = JsonSerializer.Serialize(_peers.Values.ToList(), new JsonSerializerOptions { WriteIndented = true });
-            AtomicFile.WriteAllText(_path, json);
+            var blob = ProtectedData.Protect(Encoding.UTF8.GetBytes(json), Entropy, DataProtectionScope.CurrentUser);
+            AtomicFile.WriteAllText(_path, ProtectedPrefix + Convert.ToBase64String(blob));
         }
         catch
         {

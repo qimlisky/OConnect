@@ -1242,7 +1242,7 @@ public sealed class OdmfServer : IDisposable
         if (body[0] == (byte)'{')
         {
             var text = Encoding.UTF8.GetString(body);
-            _log.Info("ODMF", $"手机 -> PC（{session.Peer}）JSON {body.Length}B：{text}");
+            _log.Info("ODMF", $"手机 -> PC（{session.Peer}）JSON {body.Length}B：{LogSensitive.Text(text)}");
 
             if (text.Contains("\"ping\"", StringComparison.Ordinal))
             {
@@ -1485,7 +1485,7 @@ public sealed class OdmfServer : IDisposable
 
         if (!TryImportPhoneKey(phonePublicKeyB64, out var phoneKey) || phoneKey is null)
         {
-            _log.Warn("ODMF", $"手机公钥解析失败：{phonePublicKeyB64}");
+            _log.Warn("ODMF", $"手机公钥解析失败：{LogSensitive.Base64(phonePublicKeyB64)}");
             return;
         }
 
@@ -1526,7 +1526,7 @@ public sealed class OdmfServer : IDisposable
             }
             catch (FormatException)
             {
-                _log.Warn("ODMF", $"encrypt_cipher / iv 不是合法 base64：{auth.Cipher} / {auth.Iv}");
+                _log.Warn("ODMF", $"encrypt_cipher / iv 不是合法 base64：{LogSensitive.Base64(auth.Cipher)} / {LogSensitive.Base64(auth.Iv)}");
                 return;
             }
 
@@ -1557,11 +1557,11 @@ public sealed class OdmfServer : IDisposable
             }
 
             var plainText = ToPrintable(plain);
-            _log.Info("ODMF", $"[OK] 身份校验成功：KDF={session.KeyName}，明文 {plain.Length}B = \"{plainText}\"");
+            _log.Info("ODMF", $"[OK] 身份校验成功：KDF={session.KeyName}，明文 {plain.Length}B = \"{LogSensitive.Text(plainText)}\"");
 
             if (!string.Equals(plainText, _authIdDigits, StringComparison.Ordinal))
             {
-                _log.Warn("ODMF", $"[!] 手机回传的 id 与我们通告的不同（我们={_authIdDigits}，它={plainText}）。"
+                _log.Warn("ODMF", $"[!] 手机回传的 id 与我们通告的不同（我们={LogSensitive.Text(_authIdDigits)}，它={LogSensitive.Text(plainText)}）。"
                                   + "官方实现也是只校验能否解开，这里继续。");
             }
 
@@ -1723,7 +1723,7 @@ public sealed class OdmfServer : IDisposable
                     + "}\n";
         var plainBytes = Encoding.UTF8.GetBytes(plain);
         _log.Info("ODMF", $"AuthSuccess 明文 {plainBytes.Length}B（官方 88B）："
-                          + plain.Replace("\n", "\\n"));
+                          + LogSensitive.Text(plain.Replace("\n", "\\n")));
 
         // [*] AAD（PC->手机）= 外层 JSON 的 `timestamp` 那 13 个 ASCII 数字的**原始字节**。
         //   依据：`odmf.dll` 里 `AuthUtil::EncryptAes256Gcm(out, plain, key, iv, aad)` 的第 5 实参，
@@ -1764,7 +1764,7 @@ public sealed class OdmfServer : IDisposable
         // 任一项不符就说明明文模板被改坏了，先在日志里喊出来，别等手机 40ms 断连才回头找。
         var lenMark = plainBytes.Length == 88 && cipherAll.Length == 104 ? "[OK]" : "[!] 与官方不符";
         _log.Info("ODMF", $"已回 AuthSuccess {lenMark}（明文 {plainBytes.Length}B/官方 88B，"
-                          + $"密文 {cipherAll.Length}B/官方 104B；iv={iv}，ts={ts}，AAD=AuthSuccess.timestamp(13B)）"
+                          + $"密文 {cipherAll.Length}B/官方 104B；iv={LogSensitive.Text(iv)}，ts={ts}，AAD=AuthSuccess.timestamp(13B)）"
                           + " —— 等手机的 transport 帧");
     }
 
@@ -2132,7 +2132,7 @@ public sealed class OdmfServer : IDisposable
     /// </summary>
     private void HandleDataChannelMessage(Session session, string text)
     {
-        _log.Info("ODMF", $"[DC] 手机 DataChannel -> PC（{session.Peer}）：{text}");
+        _log.Info("ODMF", $"[DC] 手机 DataChannel -> PC（{session.Peer}）：{LogSensitive.Text(text)}");
         _ = Task.Run(async () =>
         {
             try
@@ -2726,7 +2726,7 @@ public sealed class OdmfServer : IDisposable
 
             case "SET_PARAMETER":
                 // 手机回的「协商结果」（i2/h.java 的 c() 反方向）。目前只记日志。
-                _log.Info("ODMF", $"[IN] 手机 SET_PARAMETER（协商结果）：{payload}");
+                _log.Info("ODMF", $"[IN] 手机 SET_PARAMETER（协商结果）：{LogSensitive.Text(payload)}");
                 break;
 
             case "REMOTE_DISCONNECT":
@@ -2743,7 +2743,7 @@ public sealed class OdmfServer : IDisposable
                 break;
 
             case "RECONFIG":
-                _log.Info("ODMF", $"[IN] 手机 COMMAND=RECONFIG：{payload}");
+                _log.Info("ODMF", $"[IN] 手机 COMMAND=RECONFIG：{LogSensitive.Text(payload)}");
                 break;
 
             case "RECONFIG_ACK":
@@ -2921,7 +2921,7 @@ public sealed class OdmfServer : IDisposable
 
         if (candidate.Length == 0)
         {
-            _log.Warn("ODMF", $"候选消息里没有 candidate 字段，忽略。原始帧：{text}");
+            _log.Warn("ODMF", $"候选消息里没有 candidate 字段，忽略。原始帧：{LogSensitive.Text(text)}");
             return Task.CompletedTask;
         }
 
@@ -3220,7 +3220,7 @@ public sealed class OdmfServer : IDisposable
         // SDP offer 有 6KB+，整包进日志会把老半天的心跳都冲掉；只留个头。
         var preview = json.Length > 220 ? json[..220] + "…(共 " + json.Length + "B)" : json;
         _log.Info("ODMF", $"PC -> 手机（加密）明文 {plain.Length}B / 帧 {body.Length}B："
-                          + preview.Replace("\n", " "));
+                          + LogSensitive.Text(preview.Replace("\n", " ")));
         await SendRawAsync(stream, body, ct).ConfigureAwait(false);
     }
 
@@ -3340,7 +3340,7 @@ public sealed class OdmfServer : IDisposable
             oneLine = oneLine[..300] + "…(共 " + json.Length + "B)";
         }
 
-        _log.Info("ODMF", $"PC -> 手机（明文）{payload.Length}B：{oneLine}");
+        _log.Info("ODMF", $"PC -> 手机（明文）{payload.Length}B：{LogSensitive.Text(oneLine)}");
         await stream.WriteAsync(frame, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
     }
