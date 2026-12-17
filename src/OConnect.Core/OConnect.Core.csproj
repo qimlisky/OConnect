@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- 除投屏媒体面用的 SIPSorcery（见下方 ItemGroup）外不引入 NuGet 包，
+         其余实现只依赖 BCL，便于离线构建与常量内存占用 -->
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>OConnect.Core</RootNamespace>
+    <AssemblyName>OConnect.Core</AssemblyName>
+    <!-- 版本号统一在仓库根 Directory.Build.props 的 <Version> -->
+    <!-- COM 互操作（音量控制）在 Windows 上直接可用，无需额外包 -->
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <EnableComHosting>false</EnableComHosting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- SIPSorcery：WebRTC（ICE / DTLS-SRTP / H.264 解包），投屏媒体面用。
+         它是纯托管实现、不带 native dll，且提供 net8.0 目标（net10.0 可向上兼容消费），
+         与本工程 TFM 不冲突。
+         2026-10-31 由用户拍板：为媒体面破一次「零 NuGet」的旧约定，版本锁 10.0.17。
+         注意：本机 nuget.org 可达（restore 需要联网）；升版本前先看
+         OConnect.Core/Cast/CastPeer.cs 头注释，10.x 之后 `RTCPeerConnection`
+         不再有 OnVideoFrameReceived 这类收帧事件。 -->
+    <PackageReference Include="SIPSorcery" Version="10.0.17" />
+
+    <!-- Concentus：纯 C# 的 Opus 解码器（libopus 的托管移植，不带 native dll）。
+         投屏声音用：手机 WebRTC 的音频轨只可能是 Opus，.NET/Windows 没有现成的
+         「裸 Opus 包 → PCM」通路，只能靠它。
+         2026-11-06 由用户拍板引入（第二个 NuGet 包）。 -->
+    <PackageReference Include="Concentus" Version="2.2.2" />
+  </ItemGroup>
+
+</Project>

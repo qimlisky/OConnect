@@ -1,0 +1,58 @@
+<!--
+    通用二次确认框（替代 MessageBox：系统 MessageBox 是 Win32 老样式，和整个界面不搭）。
+    结构对着 ConnectApprovalWindow：阴影单独一层 + 内容一层，避免 effect 把文字位图化。
+    2026-12-14 用户「这个界面小巧一点」：宽度 404→348，内边距 22,20→18,14，
+    图标 36→30、标题 16→15、间距各收 4~6px，阴影也收一圈。
+-->
+<Window x:Class="OConnect.Wpf.Views.ConfirmWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="确认" Width="348" SizeToContent="Height"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        WindowStartupLocation="CenterOwner"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale"
+        FontFamily="{StaticResource UiFontFamily}" FontSize="13">
+
+    <Grid Margin="8">
+        <Border Background="{DynamicResource WindowBgBrush}"
+                BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
+                CornerRadius="10">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28" />
+            </Border.Effect>
+        </Border>
+
+        <Border Background="{DynamicResource WindowBgBrush}"
+                BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="18,14,18,12">
+            <StackPanel>
+                <!-- 图标 + 标题一行；图标用强调色圆底，避免再出现蓝色问号那种系统感 -->
+                <StackPanel Orientation="Horizontal">
+                    <Border Width="30" Height="30" CornerRadius="15"
+                            Background="{DynamicResource AccentSoftBrush}"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="GlyphText" Text="&#xE946;"
+                                   FontFamily="{StaticResource IconFontFamily}" FontSize="15"
+                                   Foreground="{DynamicResource AccentBrush}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock x:Name="TitleText" Margin="10,0,0,0" FontSize="15" FontWeight="SemiBold"
+                               VerticalAlignment="Center" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                </StackPanel>
+
+                <TextBlock x:Name="MessageText" Margin="40,8,0,0" TextWrapping="Wrap"
+                           LineHeight="19" Foreground="{DynamicResource TextSecondaryBrush}" />
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                    <Button x:Name="CancelButton" Content="取消" Style="{StaticResource GhostButton}"
+                            MinWidth="64" Click="OnCancel" />
+                    <Button x:Name="OkButton" Content="确定" Style="{StaticResource AccentButton}"
+                            MinWidth="76" Margin="8,0,0,0" Click="OnOk" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

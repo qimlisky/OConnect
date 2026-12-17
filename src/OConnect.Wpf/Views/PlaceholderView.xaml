@@ -1,0 +1,60 @@
+<UserControl x:Class="OConnect.Wpf.Views.PlaceholderView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        占位页：每个分区先给同一个骨架 —— 标题 + 一句说明 + 两张卡。
+        功能搬进来时就替换成真实页面，壳和间距不用再改。
+    -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0">
+            <TextBlock x:Name="TitleText" Style="{StaticResource PageTitle}" />
+            <TextBlock x:Name="SubtitleText" Style="{StaticResource PageSubtitle}" />
+        </StackPanel>
+
+        <Grid Grid.Row="1" Margin="0,24,0,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Border Grid.Row="0" Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="进度说明" Style="{StaticResource CardTitle}" />
+                    <TextBlock Style="{StaticResource Caption}"
+                               Text="WPF 版本从零重建：导航、自绘标题栏、深浅色、圆角已经是成品；功能按页面逐个搬，搬一个验一个，不一次性推倒。" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Row="1" Style="{StaticResource Card}" VerticalAlignment="Top">
+                <StackPanel>
+                    <TextBlock Text="这个分区要做的事" Style="{StaticResource CardTitle}" />
+                    <ItemsControl x:Name="BulletList" Margin="0,4,0,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,3">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Ellipse Width="4" Height="4"
+                                             Fill="{DynamicResource AccentBrush}"
+                                             VerticalAlignment="Center"
+                                             Margin="2,0,10,0" />
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding}"
+                                               Style="{StaticResource ListItemText}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

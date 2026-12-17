@@ -1,0 +1,29 @@
+<Application x:Class="OConnect.Wpf.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        资源字典的加载顺序有意义：
+          Palette    必须是第一个（ThemeManager 靠 "Palette." 这个名字定位并整块替换它）；
+          Typography 用 StaticResource 引自己的字体；
+          Controls   里全是 DynamicResource，放最后。
+        启动窗口不用 StartupUri，在 OnStartup 里手动开 —— 要先把主题设好再显示，
+        否则第一帧会用默认白底闪一下。
+    -->
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Themes/Palette.Light.xaml" />
+                <ResourceDictionary Source="Themes/ArkeIcons.xaml" />
+                <ResourceDictionary Source="Themes/ArkeIconsExtra.xaml" />
+                <ResourceDictionary Source="Themes/Typography.xaml" />
+                <ResourceDictionary Source="Themes/Controls.xaml" />
+                <ResourceDictionary Source="Themes/Widgets.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+        </ResourceDictionary>
+    </Application.Resources>
+
+</Application>

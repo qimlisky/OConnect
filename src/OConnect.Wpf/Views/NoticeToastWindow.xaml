@@ -1,0 +1,110 @@
+<!--
+    自绘通知浮层。高度由代码按内容精确计算（NoticeToastWindow.FitToContent），
+    不依赖 SizeToContent —— 之前窗口会留着上一条通知的高度，短内容被挤到卡片下部，
+    中间空出一大块（2026-12-14 现场）。
+-->
+<Window x:Class="OConnect.Wpf.Views.NoticeToastWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="通知" Width="300" Height="120"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" ShowActivated="False" Topmost="True" ResizeMode="NoResize"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale"
+        FontFamily="{StaticResource UiFontFamily}" FontSize="13">
+
+    <Window.Resources>
+        <!-- 右上角小叉：20x20 透明钮，悬停才亮底，避免占地方 -->
+        <Style x:Key="ToastClose" TargetType="{x:Type Button}">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="4">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource CardHoverBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter Property="Opacity" Value="0.8" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <!--
+        阴影和内容分两层画：
+        把 DropShadowEffect 挂在「装着文字的 Border」上，WPF 会把整棵子树先渲染成一张
+        中间位图再做模糊阴影 —— 文字跟着走一遍位图管线，ClearType 直接失效，125% 缩放下
+        看起来就是糊的。这里让阴影只挂在一张空的底板 Border 上，文字在自己的 Border 里
+        正常排版、正常灰度抗锯齿，只有底下的阴影过了 effect。
+    -->
+    <Grid x:Name="Root" Margin="8">
+        <Border Background="{DynamicResource FlyoutBrush}"
+                BorderBrush="{DynamicResource WindowStrokeBrush}"
+                BorderThickness="1" CornerRadius="10">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28" />
+            </Border.Effect>
+        </Border>
+
+        <!-- 内容层钉在顶部：即使窗口高度出现意外余量，也只会留在下面，不会把文字挤到中间 -->
+        <Border x:Name="Card" VerticalAlignment="Top"
+                Background="{DynamicResource FlyoutBrush}" BorderBrush="{DynamicResource WindowStrokeBrush}"
+                BorderThickness="1" CornerRadius="10" Padding="14,11">
+            <StackPanel VerticalAlignment="Top">
+                <!-- 顶行：应用小图标 → 应用名/手机通知 → 右对齐「查看全部」 → 最右端关闭小叉 -->
+                <Grid Margin="0,0,0,7">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Grid Grid.Column="0" Width="18" Height="18" Margin="0,0,8,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="IconFallback" Text="&#xE8BD;"
+                                   FontFamily="{StaticResource IconFontFamily}" FontSize="13"
+                                   Foreground="{DynamicResource AccentBrush}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Image x:Name="IconImage" Stretch="UniformToFill" Visibility="Collapsed" />
+                    </Grid>
+
+                    <TextBlock x:Name="AppText" Grid.Column="1" Text="手机通知" Style="{StaticResource Caption}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="120" />
+
+                    <TextBlock Grid.Column="2" Text="查看全部" Style="{StaticResource Caption}"
+                               HorizontalAlignment="Right" Opacity="0.7" VerticalAlignment="Center" />
+
+                    <Button x:Name="CloseButton" Grid.Column="3" Style="{StaticResource ToastClose}"
+                            Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="关闭这条通知"
+                            Click="OnCloseClicked">
+                        <TextBlock Text="&#xE711;" FontFamily="{StaticResource IconFontFamily}" FontSize="10" />
+                    </Button>
+                </Grid>
+
+                <!-- 标题/正文按内容自适应：空行归一（见 Normalize），行高固定 + 行数上限，
+                     短内容不会被撑出多余空白，长内容最多 2/5 行后省略。 -->
+                <TextBlock x:Name="TitleText" FontWeight="SemiBold" FontSize="13.5" TextWrapping="Wrap"
+                           LineHeight="19" LineStackingStrategy="BlockLineHeight"
+                           TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource TextPrimaryBrush}" />
+                <TextBlock x:Name="BodyText" TextWrapping="Wrap" Margin="0,3,0,0" FontSize="12.5"
+                           LineHeight="18" LineStackingStrategy="BlockLineHeight"
+                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

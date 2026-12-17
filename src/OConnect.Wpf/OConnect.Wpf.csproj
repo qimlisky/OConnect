@@ -1,0 +1,94 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- 和 OConnect.Core 的 TFM 对齐：Core 是 net10.0，net10.0-windows 可以直接引用它 -->
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <ApplicationIcon>icon\AppIcon.ico</ApplicationIcon>
+    <RootNamespace>OConnect.Wpf</RootNamespace>
+    <AssemblyName>OConnect</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <!-- 文件属性里的作者/公司/版权统一写 qimlisky（没有证书，签名仍是未签名） -->
+    <Authors>qimlisky</Authors>
+    <Company>qimlisky</Company>
+    <Product>OConnect</Product>
+    <Copyright>© 2026 qimlisky</Copyright>
+    <FileDescription>OConnect</FileDescription>
+    <AssemblyTitle>OConnect</AssemblyTitle>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WinForms 只为托盘引入；不要让它把 System.Windows.Forms / System.Drawing
+         塞进全局 using，否则 WPF 页面里的 Button/Application/Color 全会二义。 -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 托盘/窗口图标：直接从 WinUI 版 icon 目录带过来的真图标，运行时按任务栏亮暗选文件。 -->
+    <None Update="icon\*.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 耳机实物图：嵌进程序集，按 pack://application:,,,/Assets/Earbuds/xxx.png 取 -->
+    <None Remove="Assets\Earbuds\*.png" />
+    <Resource Include="Assets\Earbuds\*.png" />
+
+    <!-- 通知提示音：自带 0.62 秒 chime，编译进程序集由 NoticeChime 直接播，
+         不依赖 Windows 声音方案里的 SystemAsterisk（很多机器上是「(无)」，MessageBeep 就哑了）。 -->
+    <None Remove="Assets\notice.wav" />
+    <Resource Include="Assets\notice.wav" />
+
+    <!-- WinUI 同款文件类型图标：从 winui3APP\Assets\FileIcons 原样带过来，
+         由 FileIconConverter 按扩展名取，右栏不再统一画 Segoe 文档字形。 -->
+    <None Remove="Assets\FileIcons\*.png" />
+    <Resource Include="Assets\FileIcons\*.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- FFmpeg.AutoGen 只是 C API 的托管绑定（不含原生库）；原生 dll 在下面以 Content 拷贝。 -->
+    <PackageReference Include="FFmpeg.AutoGen" Version="8.1.0" />
+
+    <!-- 投屏声音：Concentus 负责 Opus -> PCM（由 Core 传递引用），NAudio 负责 PCM -> 声卡。
+         AudioGraph 是 WinUI/UWP 的 API，WPF 里不能直接用；WaveOutEvent 的延迟由缓冲深度
+         控制，比 MediaPlayer 的几百毫秒预卷更容易把音画对上。 -->
+    <PackageReference Include="Concentus" Version="2.2.2" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
+
+    <!-- 投屏解码/缩放用的 FFmpeg 原生库（avcodec/avutil/swscale/swresample，见 third_party/ffmpeg/NOTICE.md）。
+         2026-12-14 起用本仓库 third_party\ffmpeg 的副本，不再跨仓库读 winui3APP —— 那份 132 MB
+         不进 git（见 .gitignore 与 third_party/README.md），换机器时从 winui3APP 或 BtbN 的
+         ffmpeg-n8.1-latest-win64-*-shared-8.1.zip 解出来放到同一路径即可。 -->
+    <Content Include="..\..\third_party\ffmpeg\bin\x64\*.dll"
+             Link="third_party\ffmpeg\bin\x64\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+
+    <!-- HEIC / HEIF / AVIF 解码：libheif 1.20.2 自包含单文件（12.47 MB，LGPL-3.0）。
+         Windows 的 HEIC 要靠商店里的「HEIF 图像扩展」+「HEVC 视频扩展」，本机都没有，
+         所以 WIC 解不了 —— 自带一份，预览窗口就不依赖用户装扩展。
+         链接路径必须保持 third_party\libheif\win-x64\：Core 的 HeifDecoder 用
+         SetDllImportResolver 按这几个固定相对路径探测（Content 默认会保留相对路径）。 -->
+    <Content Include="..\..\third_party\libheif\win-x64\*.dll"
+             Link="third_party\libheif\win-x64\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\third_party\libheif\NOTICE.md"
+             Link="third_party\libheif\NOTICE.md"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 逻辑层用本仓库自己的 Core 副本（src\OConnect.Core，从 ..\..\..\winui3APP\src\OConnect.Core 整体带过来）。
+         2026-12-14 起不再跨仓库只读引用 WinUI 版：那份是 WinUI 的代码，这边的改动（比如默认关掉
+         af-frames 取证转储）不该去动它，也不该被它的后续改动带偏。两份从此各自演进。 -->
+    <ProjectReference Include="..\OConnect.Core\OConnect.Core.csproj" />
+  </ItemGroup>
+
+</Project>
