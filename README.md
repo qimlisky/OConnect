@@ -21,7 +21,7 @@
 
 ### 使用方法  
 从release下载，或使用加速链接下载，解压到合适位置，双击运行。  
-如果显示需要安装.NET10的可前往[官方下载页](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0/runtime)，点击**运行桌面应用**下面的下载，或者[快捷下载](https://dotnet.microsoft.com/zh-cn/download/dotnet/thank-you/runtime-desktop-10.0.16-windows-x64-installer)(10.0.16不是最新版本)
+如果显示需要安装.NET10的可前往[官方下载页](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0/runtime)，点击**运行桌面应用**下面的下载，或者[快捷下载](https://dotnet.microsoft.com/zh-cn/download/dotnet/thank-you/runtime-desktop-10.0.16-windows-x64-installer)(10.0.16,不是最新版本)
 
 - 技术栈：.NET 10 / WPF / C#
 - 目标系统：Windows 10 2004+（推荐 Windows 11）
