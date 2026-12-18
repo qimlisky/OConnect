@@ -63,6 +63,9 @@ public sealed class RemoteEntry
     /// </summary>
     public string FileId { get; set; } = string.Empty;
 
+    /// <summary>回收站条目的 <c>recycleId</c>（普通条目为空）；回收站里彻底删除必须带它。</summary>
+    public string RecycleId { get; set; } = string.Empty;
+
     public DateTimeOffset Modified { get; set; }
 
     public string SizeText => IsBucket

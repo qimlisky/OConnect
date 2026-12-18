@@ -452,12 +452,14 @@ public sealed class CastSessionHost : IDisposable
         lock (_frameGate)
         {
             // 把这帧缓冲还回池里，下一帧直接覆盖，不再新分配。
-            if (_spareFrame is null)
+            // 但窗口已关/投屏会话已收尾时不要再塞回 _spareFrame：否则收尾路径刚清空，
+            // 这里又留一份 8~20MB 的 BGRA 缓冲在宿主里，直到下次投屏或退出才释放。
+            if (!_disposed && !_windowClosedByUser && _window is not null && _spareFrame is null)
             {
                 _spareFrame = frame;
             }
 
-            repost = _pendingFrame is not null && !_disposed;
+            repost = _pendingFrame is not null && !_disposed && !_windowClosedByUser;
         }
 
         if (repost)
@@ -812,6 +814,14 @@ public sealed class CastSessionHost : IDisposable
             {
                 _decoder?.Dispose();
                 _decoder = null;
+            }
+
+            // 会话结束/手机停止时也要清掉排队帧和备用帧；以前只有用户关窗/手机断线路径清，
+            // CastEnded 路径会留下 _pendingFrame/_spareFrame 两份整帧 BGRA（2K 约 40MB）。
+            lock (_frameGate)
+            {
+                _pendingFrame = null;
+                _spareFrame = null;
             }
 
             if (_window is not null)

@@ -16,6 +16,9 @@ public sealed class ClipboardSyncService : IDisposable
 {
     private const int WmClipboardUpdate = 0x031D;
 
+    /// <summary>单条剪贴板文本上限：64K 字符，防止大段文本占满剪贴板/内存或被对端塞爆。</summary>
+    public const int MaxClipboardTextChars = 64 * 1024;
+
     private readonly LogService _log;
     private readonly LanLinkService _lan;
     private readonly OnetChannel _onet;
@@ -70,6 +73,14 @@ public sealed class ClipboardSyncService : IDisposable
         _databus.ClipboardSyncEnabled = enabled;
         _onet.ClipboardSyncEnabled = enabled;
 
+        if (!enabled)
+        {
+            // 关闭时立刻停掉待发的本地剪贴板推送并清掉比对缓存，避免重新开启后补发旧内容。
+            _debounce?.Stop();
+            _lastLocalText = string.Empty;
+            _lastRemoteText = string.Empty;
+        }
+
         try
         {
             _ = _databus.SendClipboardStateAsync(enabled);
@@ -122,7 +133,7 @@ public sealed class ClipboardSyncService : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WmClipboardUpdate && !_suppress)
+        if (msg == WmClipboardUpdate && !_suppress && Enabled)
         {
             _debounce?.Stop();
             _debounce?.Start();
@@ -148,6 +159,12 @@ public sealed class ClipboardSyncService : IDisposable
             var text = Clipboard.GetText();
             if (string.IsNullOrEmpty(text))
             {
+                return;
+            }
+
+            if (text.Length > MaxClipboardTextChars)
+            {
+                _log.Warn("Clipboard", $"本机剪贴板文本过长（{text.Length} 字，上限 {MaxClipboardTextChars}），已跳过本次同步");
                 return;
             }
 
@@ -218,13 +235,25 @@ public sealed class ClipboardSyncService : IDisposable
 
     private void ApplyRemote(string text, string source)
     {
-        if (_disposed || string.IsNullOrEmpty(text))
+        if (_disposed || !Enabled || string.IsNullOrEmpty(text))
         {
+            return;
+        }
+
+        if (text.Length > MaxClipboardTextChars)
+        {
+            _log.Warn("Clipboard", $"对端剪贴板文本过长（{text.Length} 字，上限 {MaxClipboardTextChars}，来源={source}），已丢弃");
             return;
         }
 
         UiThread.Post(() =>
         {
+            // 从收到事件到 UI 线程真正执行之间用户可能已关闭开关，执行前再检查一次。
+            if (_disposed || !Enabled)
+            {
+                return;
+            }
+
             try
             {
                 _suppress = true;

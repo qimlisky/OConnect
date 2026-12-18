@@ -307,9 +307,23 @@ public sealed class FileApiClient
     /// </summary>
     public Task<FileApiResult> DeleteAsync(string fullPath, string? recycleId = null, CancellationToken ct = default)
     {
+        // 发送任何删除请求前先在 Core 再校验一次路径（UI 也会校验，这里是第二道闸门）。
+        if (!PhoneFileDeleteGuard.TryValidateDeletePath(fullPath, out var safePath, out var pathError))
+        {
+            throw new ArgumentException(pathError, nameof(fullPath));
+        }
+
+        if (!string.IsNullOrEmpty(recycleId))
+        {
+            if (recycleId.Length > 256 || recycleId.Any(char.IsControl))
+            {
+                throw new ArgumentException("回收站 recycleId 非法，已阻止删除", nameof(recycleId));
+            }
+        }
+
         var source = string.IsNullOrEmpty(recycleId)
-            ? "[{\"data\":\"" + Escape(fullPath) + "\"}]"
-            : "[{\"data\":\"" + Escape(fullPath) + "\",\"recycleId\":\"" + Escape(recycleId!) + "\"}]";
+            ? "[{\"data\":\"" + Escape(safePath) + "\"}]"
+            : "[{\"data\":\"" + Escape(safePath) + "\",\"recycleId\":\"" + Escape(recycleId!) + "\"}]";
         var option = string.IsNullOrEmpty(recycleId) ? 2 : 3;
 
         var body = "{\"operateType\":5,\"sourceFileInfo\":" + source
@@ -349,9 +363,91 @@ public sealed class FileApiClient
         return RequestAsync("file.operate", body, ct: ct);
     }
 
-    /// <summary>任意 operateType 的逃生口（先看原文再决定怎么解析）。</summary>
-    public Task<FileApiResult> OperateAsync(string rawBodyJson, CancellationToken ct = default)
-        => RequestAsync("file.operate", rawBodyJson, ct: ct);
+    /// <summary>
+    /// 任意 operateType 的逃生口（先看原文再决定怎么解析）。
+    /// 删除（operateType=5）不允许走这里，必须走 <see cref="DeleteAsync"/> 通过
+    /// <see cref="PhoneFileDeleteGuard"/> 的路径安全校验。
+    /// </summary>
+    public async Task<FileApiResult> OperateAsync(string rawBodyJson, CancellationToken ct = default)
+    {
+        if (ContainsDeleteOperateType(rawBodyJson))
+        {
+            _log.Warn("Transfer", "已阻止通过 OperateAsync 发送 operateType=5 删除请求，必须使用 DeleteAsync");
+            return FileApiResult.Failed("file.operate", "删除操作必须走 DeleteAsync 以通过手机文件删除保护");
+        }
+
+        return await RequestAsync("file.operate", rawBodyJson, ct: ct).ConfigureAwait(false);
+    }
+
+    private static bool ContainsDeleteOperateType(string? rawBodyJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawBodyJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawBodyJson);
+            return ContainsDeleteOperateType(doc.RootElement);
+        }
+        catch (JsonException)
+        {
+            // 非 JSON 时保持原有行为，由手机侧判定；这里只拦能明确识别为删除的请求。
+            return false;
+        }
+    }
+
+    private static bool ContainsDeleteOperateType(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                foreach (var prop in element.EnumerateObject())
+                {
+                    if (string.Equals(prop.Name, "operateType", StringComparison.Ordinal))
+                    {
+                        if (prop.Value.ValueKind == JsonValueKind.Number
+                            && prop.Value.TryGetInt32(out var number)
+                            && number == 5)
+                        {
+                            return true;
+                        }
+
+                        if (prop.Value.ValueKind == JsonValueKind.String
+                            && string.Equals(prop.Value.GetString()?.Trim(), "5", StringComparison.Ordinal))
+                        {
+                            return true;
+                        }
+                    }
+
+                    if (ContainsDeleteOperateType(prop.Value))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            case JsonValueKind.Array:
+            {
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (ContainsDeleteOperateType(item))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            default:
+                return false;
+        }
+    }
 
     /// <summary>
     /// 发一条「只通知、不等回执」的文件 API。
@@ -889,6 +985,7 @@ if (!_bus.DataBusSessionEstablished && !_bus.WinChannelReady)
             Size = size,
             Modified = modified,
             FileId = Str(item, "fileId") ?? (isDir ? string.Empty : Str(item, "id") ?? string.Empty),
+            RecycleId = Str(item, "recycleId") ?? string.Empty,
         });
     }
 

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Text;
 using System.Threading;
+using OConnect.Core.Infrastructure;
 
 namespace OConnect.Wpf.Earbuds;
 
@@ -28,8 +29,8 @@ public static class AppLog
     private static bool _scheduled;
     private const long MaxSize = 512 * 1024;
 
-    /// <summary>控制中心检测日志开关（对应浮窗里的 ccwatch_log）。</summary>
-    public static bool ControlCenterLogEnabled { get; set; } = true;
+    /// <summary>控制中心检测日志开关（对应浮窗里的 ccwatch_log）。默认关闭，避免静默落盘设备/会话细节。</summary>
+    public static bool ControlCenterLogEnabled { get; set; } = false;
 
     static AppLog()
     {
@@ -73,7 +74,8 @@ public static class AppLog
 
     private static void Enqueue(string path, string tag, string message)
     {
-        Queue.Enqueue(new Entry(path, tag, DateTime.Now, message));
+        // AppLog 不走 Core 的 LogService，写盘前同样做一次兜底脱敏（IP / 本机路径 / 长 hex / MAC）。
+        Queue.Enqueue(new Entry(path, tag, DateTime.Now, LogSensitive.Sanitize(message)));
         lock (TimerGate)
         {
             _timer ??= new Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);

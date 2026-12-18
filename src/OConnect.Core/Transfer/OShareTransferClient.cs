@@ -134,6 +134,12 @@ public sealed class OShareTransferClient
     /// <summary>手机主动告诉我们端口时触发。</summary>
     public event Action<OShareEndpoint>? EndpointAnnounced;
 
+    /// <summary>
+    /// 手机每次启动互联服务可能换一张自签证书。若当前对端就是已认证的 DataBus 会话对端（IP 一致），
+    /// 这里返回 true 时自动更新该地址的证书指纹，不再每次启动都弹确认框；其他来源仍走弹窗确认。
+    /// </summary>
+    public Func<string, bool>? CanAutoTrustCertificateChange { get; set; }
+
     /// <summary>最近一次得知的端口（手机自报优先）。</summary>
     public OShareEndpoint? LastEndpoint => _announced;
 
@@ -153,15 +159,39 @@ public sealed class OShareTransferClient
     /// </summary>
     public async Task<OShareEndpoint?> EnsureEndpointAsync(string phoneIp, CancellationToken ct = default)
     {
+        var peerIp = PeerAddress.Normalize(phoneIp);
+        if (!PeerAddress.LooksLikeIp(peerIp))
+        {
+            _log.Warn("Transfer", $"无法确定手机 IP（{LogSensitive.Text(phoneIp)}），不复用/不建立传输端点");
+            return null;
+        }
+
         if (_announced is { } cached)
         {
-            return cached;
+            if (PeerAddress.Same(cached.Host, peerIp))
+            {
+                return cached;
+            }
+
+            _log.Warn("Transfer",
+                $"缓存传输端点 {cached.Display} 不属于当前手机 {LogSensitive.Text(peerIp)}，作废并重新握手");
+            _announced = null;
         }
 
         await _negotiateGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return _announced ?? await NegotiateEndpointAsync(phoneIp, ct).ConfigureAwait(false);
+            if (_announced is { } cachedAfterLock)
+            {
+                if (PeerAddress.Same(cachedAfterLock.Host, peerIp))
+                {
+                    return cachedAfterLock;
+                }
+
+                _announced = null;
+            }
+
+            return await NegotiateEndpointAsync(peerIp, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -178,8 +208,15 @@ public sealed class OShareTransferClient
     public async Task<OShareEndpoint?> NegotiateEndpointAsync(
         string phoneIp, CancellationToken ct = default)
     {
+        var peerIp = PeerAddress.Normalize(phoneIp);
+        if (!PeerAddress.LooksLikeIp(peerIp))
+        {
+            _log.Warn("Transfer", $"无法确定手机 IP（{LogSensitive.Text(phoneIp)}），跳过传输端口握手");
+            return null;
+        }
+
         var sid = RandomNumberGenerator.GetInt32(100000000, int.MaxValue).ToString();
-        _log.Info("Transfer", $"官方传输握手：websocket.request/clientstart（sessionId={sid}，phone={phoneIp}）");
+        _log.Info("Transfer", $"官方传输握手：websocket.request/clientstart（sessionId={sid}，phone={peerIp}）");
 
         FileApiResult result;
         try
@@ -192,13 +229,13 @@ public sealed class OShareTransferClient
         catch (Exception ex)
         {
             _log.Exception("Transfer", ex, "websocket.request 握手异常");
-            return _announced;
+            return MatchesPeer(_announced, peerIp) ? _announced : null;
         }
 
         _log.Info("Transfer",
-            $"websocket.request 回执：success={result.Success} error={result.Error ?? "-"} raw={Truncate(result.RawJson, 1500)}");
+            $"websocket.request 回执：success={result.Success} error={result.Error ?? "-"} raw={LogSensitive.Text(Truncate(result.RawJson, 1500))}");
 
-        var ep = TryParseEndpoint(result.RawJson, phoneIp);
+        var ep = TryParseEndpoint(result.RawJson, peerIp);
         if (ep is not null)
         {
             _announced = ep;
@@ -208,14 +245,24 @@ public sealed class OShareTransferClient
 
         if (_announced is not null)
         {
-            _log.Info("Transfer", $"握手回执没带端口，改用手机自报的端口：{_announced.Display}");
-            return _announced;
+            if (MatchesPeer(_announced, peerIp))
+            {
+                _log.Info("Transfer", $"握手回执没带端口，改用手机自报的端口：{_announced.Display}");
+                return _announced;
+            }
+
+            _log.Warn("Transfer",
+                $"手机之前自报的端点 {_announced.Display} 不属于当前手机 {LogSensitive.Text(peerIp)}，丢弃");
+            _announced = null;
         }
 
         _log.Warn("Transfer",
             "握手回执里没有端口字段 —— 需要手机主动下发 websocket.request{method:\"serverstart\"}（已监听），或看下面的原文找线索");
         return null;
     }
+
+    private static bool MatchesPeer(OShareEndpoint? endpoint, string peerIp)
+        => endpoint is not null && PeerAddress.Same(endpoint.Host, peerIp);
 
     private void OnInbound(string peer, string json)
     {
@@ -235,14 +282,14 @@ public sealed class OShareTransferClient
                 }
             }
 
-            _log.Info("Transfer", $"手机下发 websocket.request（{peer}）：{Truncate(json, 1500)}");
+            _log.Info("Transfer", $"手机下发 websocket.request（{peer}）：{LogSensitive.Text(Truncate(json, 1500))}");
 
             var body = root.TryGetProperty("body", out var b) ? b : default;
             var method = body.ValueKind == JsonValueKind.Object ? GetString(body, "method") ?? string.Empty : string.Empty;
 
             if (method.Length > 0 && method != "downloadFile")
             {
-                var ep = TryParseEndpoint(json, peer.Split(':')[0]);
+                var ep = TryParseEndpoint(json, peer);
                 if (ep is not null)
                 {
                     _announced = ep;
@@ -257,10 +304,19 @@ public sealed class OShareTransferClient
         }
     }
 
-    /// <summary>递归找端口：端口字段名见 <see cref="PortKeys"/>，主机名缺省用手机 IP。</summary>
-    private static OShareEndpoint? TryParseEndpoint(string json, string fallbackHost)
+    /// <summary>
+    /// 递归找端口：主机一律收敛到 DataBus 对端手机 IP，忽略手机 JSON 里自报的其它 host，
+    /// 避免被引导去连接回环/局域网任意地址（SSRF/内网探测）。
+    /// </summary>
+    private OShareEndpoint? TryParseEndpoint(string json, string fallbackHost)
     {
         if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        var peerIp = PeerAddress.Normalize(fallbackHost);
+        if (!PeerAddress.LooksLikeIp(peerIp))
         {
             return null;
         }
@@ -274,9 +330,15 @@ public sealed class OShareTransferClient
             {
                 if (port is > 1 and < 65536)
                 {
+                    if (!string.IsNullOrWhiteSpace(host) && !PeerAddress.Same(host, peerIp))
+                    {
+                        _log.Warn("Transfer",
+                            $"忽略手机下发的非对端主机 {LogSensitive.Text(host)}，改用 DataBus 对端 IP {LogSensitive.Text(peerIp)}");
+                    }
+
                     return new OShareEndpoint
                     {
-                        Host = string.IsNullOrWhiteSpace(host) ? fallbackHost : host,
+                        Host = peerIp,
                         Port = port,
                     };
                 }
@@ -371,10 +433,11 @@ public sealed class OShareTransferClient
         Action<long, long>? progress,
         CancellationToken ct)
     {
+        saveDirectory = Path.GetFullPath(saveDirectory);
         Directory.CreateDirectory(saveDirectory);
 
         var requestJson = BuildDownloadRequestJson(items, taskId);
-        _log.Info("Transfer", $"下载请求 taskId={taskId} 文件={items.Count} 端口={endpoint.Display} body={Truncate(requestJson, 1200)}");
+        _log.Info("Transfer", $"下载请求 taskId={taskId} 文件={items.Count} 端口={endpoint.Display} body={LogSensitive.Text(Truncate(requestJson, 1200))}");
 
         TcpClient tcp;
         SslStream ssl;
@@ -384,8 +447,7 @@ public sealed class OShareTransferClient
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException(
-                $"连不上手机传输端口 {endpoint.Display}（官方 wss /websocket）：{ex.Message}", ex);
+            throw WrapTlsConnectFailure(endpoint, "官方 wss /websocket", ex);
         }
 
         var ackCts = new CancellationTokenSource();
@@ -432,14 +494,15 @@ public sealed class OShareTransferClient
                 downloadCts.Token.ThrowIfCancellationRequested();
                 if (item.IsFolder)
                 {
-                    _log.Warn("Transfer", $"跳过文件夹（暂不支持 folder-stream）：{item.FilePath}");
+                    _log.Warn("Transfer", $"跳过文件夹（暂不支持 folder-stream）：{LogSensitive.Text(item.FilePath)}");
                     continue;
                 }
 
                 // 落盘用带扩展名的名字（手机 name 字段可能没后缀，见 OShareTransferItem.LocalName）。
-                var target = Path.Combine(saveDirectory, Sanitize(FileNameOf(item)));
+                // 远端文件名不可信：统一走路径保护并自动避免覆盖同名本地文件。
+                var target = TransferPathGuard.MakeUniquePath(saveDirectory, FileNameOf(item));
                 var url = BuildDownloadUrl(endpoint, taskId, item);
-                _log.Info("Transfer", $"HTTPS GET {url}");
+                _log.Info("Transfer", $"HTTPS GET {LogSensitive.Text(url)}");
 
                 var bytes = await HttpDownloadWithRetryAsync(url, target, item,
                     b => progress?.Invoke(written + b, totalSize), downloadCts.Token).ConfigureAwait(false);
@@ -451,11 +514,11 @@ public sealed class OShareTransferClient
                 saved.Add(finalPath);
 
                 var finalSize = new FileInfo(finalPath).Exists ? new FileInfo(finalPath).Length : 0;
-                _log.Info("Transfer", $"已保存：{finalPath}（{finalSize} B，传输体 {bytes} B）");
+                _log.Info("Transfer", $"已保存：{LogSensitive.Text(finalPath)}（{finalSize} B，传输体 {bytes} B）");
 
                 if (item.Size > 0 && finalSize > 0 && finalSize < item.Size)
                 {
-                    _log.Warn("Transfer", $"解包后 {finalSize} B 小于列表里的 {item.Size} B，可能被截断：{item.Name}");
+                    _log.Warn("Transfer", $"解包后 {finalSize} B 小于列表里的 {item.Size} B，可能被截断：{LogSensitive.Text(item.Name)}");
                 }
 
                 // 反编译：手机 y8.c.f 的 type=101 分支会按 fileId 标记单个文件完成。
@@ -528,8 +591,7 @@ public sealed class OShareTransferClient
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException(
-                $"连不上手机传输端口 {endpoint.Display}（手机推送 wss /websocket）：{ex.Message}", ex);
+            throw WrapTlsConnectFailure(endpoint, "手机推送 wss /websocket", ex);
         }
 
         var ackCts = new CancellationTokenSource();
@@ -595,7 +657,7 @@ public sealed class OShareTransferClient
             }
 
             _log.Info("Transfer",
-                $"手机推送任务：taskId={taskId} 名称={offer.DisplayName} 文件={offer.Items.Count} 总大小={offer.TotalBytes}");
+                $"手机推送任务：taskId={taskId} 名称={LogSensitive.Text(offer.DisplayName)} 文件={offer.Items.Count} 总大小={offer.TotalBytes}");
 
             // 0 个文件绝不能当成功：旧代码会空转循环后回 type=1，手机显示已发送、
             // PC 却什么都没落盘，还弹「正在接收（0 个文件）」。协议 v3+ 的 big-message
@@ -630,14 +692,13 @@ public sealed class OShareTransferClient
                 downloadCts.Token.ThrowIfCancellationRequested();
                 if (item.IsFolder)
                 {
-                    _log.Warn("Transfer", $"跳过文件夹（手机推送暂不支持 folder-stream）：{item.FilePath}");
+                    _log.Warn("Transfer", $"跳过文件夹（手机推送暂不支持 folder-stream）：{LogSensitive.Text(item.FilePath)}");
                     continue;
                 }
 
-                var target = MakeUniquePath(
-                    Path.Combine(saveDirectory, Sanitize(FileNameOf(item))));
+                var target = TransferPathGuard.MakeUniquePath(saveDirectory, FileNameOf(item));
                 var url = BuildDownloadUrl(endpoint, taskId, item);
-                _log.Info("Transfer", $"手机推送 HTTPS GET {url}");
+                _log.Info("Transfer", $"手机推送 HTTPS GET {LogSensitive.Text(url)}");
 
                 var bytes = await HttpDownloadWithRetryAsync(
                         url,
@@ -652,7 +713,7 @@ public sealed class OShareTransferClient
                 saved.Add(finalPath);
 
                 var finalSize = new FileInfo(finalPath).Exists ? new FileInfo(finalPath).Length : 0;
-                _log.Info("Transfer", $"手机推送已保存：{finalPath}（{finalSize} B，传输体 {bytes} B）");
+                _log.Info("Transfer", $"手机推送已保存：{LogSensitive.Text(finalPath)}（{finalSize} B，传输体 {bytes} B）");
 
                 await TrySendPeerStatusAsync(ssl, taskId, 101, string.Empty, item.FileId)
                     .ConfigureAwait(false);
@@ -724,7 +785,7 @@ public sealed class OShareTransferClient
 
         var items = new[] { item };
         var requestJson = BuildDownloadRequestJson(items, taskId);
-        _log.Info("Transfer", $"内存预览下载 taskId={taskId} 端口={endpoint.Display} body={Truncate(requestJson, 1200)}");
+        _log.Info("Transfer", $"内存预览下载 taskId={taskId} 端口={endpoint.Display} body={LogSensitive.Text(Truncate(requestJson, 1200))}");
 
         TcpClient tcp;
         SslStream ssl;
@@ -734,8 +795,7 @@ public sealed class OShareTransferClient
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException(
-                $"连不上手机传输端口 {endpoint.Display}（官方 wss /websocket）：{ex.Message}", ex);
+            throw WrapTlsConnectFailure(endpoint, "官方 wss /websocket", ex);
         }
 
         var ackCts = new CancellationTokenSource();
@@ -749,10 +809,10 @@ public sealed class OShareTransferClient
             ackTask = ReadControlLoopAsync(ssl, taskId, ackCts.Token, null);
 
             var url = BuildDownloadUrl(endpoint, taskId, item);
-            _log.Info("Transfer", $"[Preview] HTTPS GET {url}");
+            _log.Info("Transfer", $"[Preview] HTTPS GET {LogSensitive.Text(url)}");
 
             var body = await HttpDownloadToMemoryWithRetryAsync(url, item, maxBytes, progress, ct).ConfigureAwait(false);
-            var unwrapped = UnwrapZipBytes(body);
+            var unwrapped = UnwrapZipBytes(body, maxBytes);
             _log.Info("Transfer", $"[Preview] 内存下载完成：传输体 {body.Length} B → 实际 {unwrapped.Length} B");
             return unwrapped;
         }
@@ -789,7 +849,7 @@ public sealed class OShareTransferClient
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             await SendTextAsync(ssl, $"action:0:status?{json}", timeout.Token).ConfigureAwait(false);
             _log.Info("Transfer",
-                $"已向手机发送下载状态：type={type} taskId={taskId} reason={reason}");
+                $"已向手机发送下载状态：type={type} taskId={taskId} reason={LogSensitive.Text(reason)}");
         }
         catch (Exception ex)
         {
@@ -834,6 +894,7 @@ public sealed class OShareTransferClient
         string url, OShareTransferItem item, long maxBytes, Action<long, long>? progress, CancellationToken ct)
     {
         Exception? last = null;
+        var host = new Uri(url).Host;
         for (var attempt = 0; attempt < 3; attempt++)
         {
             try
@@ -850,6 +911,12 @@ public sealed class OShareTransferClient
             }
             catch (Exception ex)
             {
+                if (HasAuthenticationFailure(ex)
+                    && OShareCertPins.TryGetLastMismatch(host, out var expected, out var actual))
+                {
+                    throw new OShareCertificateChangedException(host, expected, actual, ex);
+                }
+
                 last = ex;
                 _log.Warn("Transfer", $"[Preview] 内存下载第 {attempt + 1} 次失败：{ex.Message}（250ms 后重试）");
                 await Task.Delay(250, ct).ConfigureAwait(false);
@@ -879,19 +946,50 @@ public sealed class OShareTransferClient
         }
 
         var expected = item.Size > 0 ? item.Size : response.Content.Headers.ContentLength ?? 0;
-        var capacity = expected > 0
-            ? (int)Math.Min(expected + 4096, maxBytes > 0 ? maxBytes : int.MaxValue)
-            : 1024 * 1024;
+        var maxAllowed = maxBytes > 0
+            ? (int)Math.Min(maxBytes, Array.MaxLength)
+            : Array.MaxLength;
+        var initial = expected > 0
+            ? (int)Math.Min(expected, maxAllowed)
+            : 0;
+        if (initial < 64 * 1024)
+        {
+            initial = Math.Min(64 * 1024, maxAllowed);
+        }
+
+        if (initial <= 0)
+        {
+            throw new InvalidOperationException("内存预览上限过小");
+        }
 
         await using var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
 
-        var buffer = new byte[81920];
-        using var memory = new MemoryStream(Math.Max(capacity, buffer.Length));
-
+        // 单个 byte[] 直接读入：不再用 MemoryStream + ToArray() 同时留两份整文件。
+        // item.Size / Content-Length 通常就是精确大小，大小吻合时最后直接返回同一块缓冲，零拷贝。
+        var data = new byte[initial];
         var total = 0L;
         while (true)
         {
-            var read = await source.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (total == data.Length)
+            {
+                if (maxBytes > 0 && total >= maxBytes)
+                {
+                    throw new MemoryLimitException($"读到的字节已超过内存预览上限 {maxBytes / 1024 / 1024} MB，已中止读取");
+                }
+
+                var grown = data.Length < 1024 * 1024
+                    ? (long)data.Length * 2
+                    : data.Length + Math.Min(data.Length / 2, 16L * 1024 * 1024);
+                var next = (int)Math.Min(Math.Max(grown, total + 1), maxAllowed);
+                if (next <= data.Length)
+                {
+                    throw new MemoryLimitException($"读到的字节已超过内存预览上限 {maxBytes / 1024 / 1024} MB，已中止读取");
+                }
+
+                Array.Resize(ref data, next);
+            }
+
+            var read = await source.ReadAsync(data.AsMemory((int)total, data.Length - (int)total), ct).ConfigureAwait(false);
             if (read <= 0)
             {
                 break;
@@ -903,15 +1001,26 @@ public sealed class OShareTransferClient
                 throw new MemoryLimitException($"读到的字节已超过内存预览上限 {maxBytes / 1024 / 1024} MB，已中止读取");
             }
 
-            await memory.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             progress?.Invoke(total, expected > 0 ? expected : total);
         }
 
-        return memory.ToArray();
+        if (total == data.Length)
+        {
+            return data;
+        }
+
+        if (total == 0)
+        {
+            return Array.Empty<byte>();
+        }
+
+        var exact = new byte[total];
+        Buffer.BlockCopy(data, 0, exact, 0, (int)total);
+        return exact;
     }
 
     /// <summary>内存里的 ZIP 壳：开头是 <c>PK\x03\x04</c> 就当壳拆（取第一个文件），否则原样返回。</summary>
-    private byte[] UnwrapZipBytes(byte[] data)
+    private byte[] UnwrapZipBytes(byte[] data, long maxBytes)
     {
         if (data.Length < 4 || data[0] != 0x50 || data[1] != 0x4B || data[2] != 0x03 || data[3] != 0x04)
         {
@@ -927,11 +1036,40 @@ public sealed class OShareTransferClient
                 return data;
             }
 
+            // 压缩壳可能比解压后小很多：先按声明大小拦截，避免解压炸弹把内存打爆。
+            if (maxBytes > 0 && entry.Length > maxBytes)
+            {
+                _log.Warn("Transfer", $"[Preview] ZIP 内文件过大已拒绝解压：{entry.Length} B > {maxBytes} B");
+                return data;
+            }
+
+            if (entry.Length > int.MaxValue)
+            {
+                return data;
+            }
+
+            // 按声明大小一次分配，直接读满；不再 CopyTo(MemoryStream) + ToArray() 双份拷贝。
+            var result = new byte[(int)entry.Length];
             using var entryStream = entry.Open();
-            using var output = new MemoryStream((int)Math.Min(entry.Length + 1024, 64L * 1024 * 1024));
-            entryStream.CopyTo(output);
-            _log.Info("Transfer", $"[Preview] 已拆内存 ZIP 壳：{entry.Name}（{output.Length} B）");
-            return output.ToArray();
+            var offset = 0;
+            while (offset < result.Length)
+            {
+                var read = entryStream.Read(result, offset, result.Length - offset);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                offset += read;
+            }
+
+            if (offset != result.Length)
+            {
+                Array.Resize(ref result, offset);
+            }
+
+            _log.Info("Transfer", $"[Preview] 已拆内存 ZIP 壳：{LogSensitive.Text(entry.Name)}（{offset} B）");
+            return result;
         }
         catch
         {
@@ -961,7 +1099,7 @@ public sealed class OShareTransferClient
         OShareEndpoint endpoint, PhoneSendOffer wrapper, CancellationToken ct)
     {
         var url = BuildBigMessageUrl(endpoint, wrapper.TaskId, wrapper.MessageId);
-        _log.Info("Transfer", $"手机推送是 big-message，取真实 TaskInfo：GET {url}");
+        _log.Info("Transfer", $"手机推送是 big-message，取真实 TaskInfo：GET {LogSensitive.Text(url)}");
         try
         {
             using var response = await DownloadHttpFor(url).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
@@ -970,7 +1108,7 @@ public sealed class OShareTransferClient
             if (!response.IsSuccessStatusCode)
             {
                 _log.Warn("Transfer",
-                    $"big-message 取回失败：HTTP {(int)response.StatusCode}，body={Truncate(body, 400)}");
+                    $"big-message 取回失败：HTTP {(int)response.StatusCode}，body={LogSensitive.Text(Truncate(body, 400))}");
                 return null;
             }
 
@@ -983,7 +1121,7 @@ public sealed class OShareTransferClient
             var offer = ParsePhoneSendOffer(body);
             if (offer is null)
             {
-                _log.Warn("Transfer", $"big-message 返回的不是 TaskInfo：{Truncate(body, 400)}");
+                _log.Warn("Transfer", $"big-message 返回的不是 TaskInfo：{LogSensitive.Text(Truncate(body, 400))}");
             }
             else
             {
@@ -999,6 +1137,12 @@ public sealed class OShareTransferClient
         }
         catch (Exception ex)
         {
+            if (HasAuthenticationFailure(ex)
+                && OShareCertPins.TryGetLastMismatch(endpoint.Host, out var expected, out var actual))
+            {
+                throw new OShareCertificateChangedException(endpoint.Host, expected, actual, ex);
+            }
+
             _log.Warn("Transfer",
                 $"big-message 取回异常：{ex.GetType().Name}: {ex.Message}");
             return null;
@@ -1089,24 +1233,8 @@ public sealed class OShareTransferClient
     /// <summary>手机推送可能连续两次同名文件；不覆盖用户已有文件，自动加 (1)、(2)。</summary>
     private static string MakeUniquePath(string path)
     {
-        if (!File.Exists(path))
-        {
-            return path;
-        }
-
         var directory = Path.GetDirectoryName(path) ?? ".";
-        var stem = Path.GetFileNameWithoutExtension(path);
-        var extension = Path.GetExtension(path);
-        for (var i = 1; i < 1000; i++)
-        {
-            var candidate = Path.Combine(directory, $"{stem} ({i}){extension}");
-            if (!File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return path;
+        return TransferPathGuard.MakeUniquePath(directory, Path.GetFileName(path));
     }
 
     /// <summary>
@@ -1119,6 +1247,10 @@ public sealed class OShareTransferClient
     /// <para>规则：单文件 → 解出字节覆盖到原路径（文件名保持不变，UI 的 LocalPath 继续有效）；
     /// 内层名字带更完整的扩展名时，改用它（同时把返回值交给上层同步）。多文件 → 全部解到同目录。</para>
     /// </summary>
+    private const int MaxZipEntries = 2048;
+
+    private const long MaxZipUncompressedBytes = 4L * 1024 * 1024 * 1024;
+
     private async Task<string> UnwrapIfZipAsync(string path, CancellationToken ct)
     {
         if (!IsZipFile(path))
@@ -1130,11 +1262,13 @@ public sealed class OShareTransferClient
         var targetName = Path.GetFileName(path);
         var finalPath = path;
         var temp = path + ".part";
+        var created = new List<string>();
 
         try
         {
             int count;
             string innerName;
+            long totalCopied = 0;
 
             // Windows 上「还开着的文件删不掉」：ZIP 必须先关掉，再删壳。
             using (var archive = ZipFile.OpenRead(path))
@@ -1143,37 +1277,57 @@ public sealed class OShareTransferClient
                 count = files.Count;
                 if (count == 0)
                 {
-                    _log.Warn("Transfer", $"ZIP 壳里没有文件，原样保留：{path}");
+                    _log.Warn("Transfer", $"ZIP 壳里没有文件，原样保留：{LogSensitive.Text(path)}");
                     return path;
+                }
+
+                if (count > MaxZipEntries)
+                {
+                    _log.Warn("Transfer", $"ZIP 壳条目过多（{count} > {MaxZipEntries}），拒绝解包：{LogSensitive.Text(path)}");
+                    return path;
+                }
+
+                long declaredTotal = 0;
+                foreach (var checkEntry in files)
+                {
+                    if (checkEntry.Length > MaxZipUncompressedBytes - declaredTotal)
+                    {
+                        _log.Warn("Transfer", $"ZIP 解压后体积超过上限（{MaxZipUncompressedBytes / (1024 * 1024)} MB），拒绝解包：{LogSensitive.Text(path)}");
+                        return path;
+                    }
+
+                    declaredTotal += Math.Max(0, checkEntry.Length);
                 }
 
                 if (count == 1)
                 {
                     var entry = files[0];
-                    innerName = Sanitize(entry.Name);
+                    innerName = TransferPathGuard.SanitizeFileName(entry.Name);
 
                     // 壳外层是手机 name（常无扩展名），内层才是真名字：内层扩展名不同就换成内层名
-                    finalPath = Path.Combine(directory,
-                        Path.GetExtension(innerName).Length > 0
+                    finalPath = Path.GetExtension(innerName).Length > 0
                         && !string.Equals(Path.GetExtension(innerName), Path.GetExtension(targetName),
                             StringComparison.OrdinalIgnoreCase)
-                            ? innerName
-                            : targetName);
+                            ? TransferPathGuard.MakeUniquePath(directory, innerName)
+                            : path;
 
                     await using var source = entry.Open();
                     await using var dest = File.Create(temp);
-                    await source.CopyToAsync(dest, ct).ConfigureAwait(false);
+                    totalCopied += await CopyWithLimitAsync(
+                        source, dest, MaxZipUncompressedBytes - totalCopied, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    // 多文件（目录传输的半成品形态）：全部解到同目录
+                    // 多文件（目录传输的半成品形态）：全部解到同目录，且不覆盖已有文件
                     foreach (var entry in files)
                     {
-                        var outPath = Path.Combine(directory, Sanitize(entry.Name));
+                        var outPath = TransferPathGuard.MakeUniquePath(directory, entry.Name);
+                        created.Add(outPath);
                         await using var source = entry.Open();
                         await using var dest = File.Create(outPath);
-                        await source.CopyToAsync(dest, ct).ConfigureAwait(false);
-                        _log.Info("Transfer", $"已拆 ZIP 壳（多文件）：{outPath}");
+                        totalCopied += await CopyWithLimitAsync(
+                            source, dest, MaxZipUncompressedBytes - totalCopied, ct).ConfigureAwait(false);
+                        _log.Info("Transfer", $"已拆 ZIP 壳（多文件）：{LogSensitive.Text(outPath)}");
                     }
 
                     innerName = $"{count} 个文件";
@@ -1184,7 +1338,7 @@ public sealed class OShareTransferClient
             {
                 File.Delete(path);
                 File.Move(temp, finalPath, overwrite: true);
-                _log.Info("Transfer", $"已拆 ZIP 壳：{innerName} → {Path.GetFileName(finalPath)}");
+                _log.Info("Transfer", $"已拆 ZIP 壳：{LogSensitive.Text(innerName)} → {LogSensitive.Text(Path.GetFileName(finalPath))}");
                 return finalPath;
             }
 
@@ -1193,7 +1347,7 @@ public sealed class OShareTransferClient
         }
         catch (Exception ex)
         {
-            _log.Warn("Transfer", $"拆 ZIP 壳失败（保留原文件）：{path} —— {ex.Message}");
+            _log.Warn("Transfer", $"拆 ZIP 壳失败（保留原文件）：{LogSensitive.Text(path)} —— {ex.Message}");
             if (File.Exists(temp))
             {
                 try
@@ -1206,7 +1360,45 @@ public sealed class OShareTransferClient
                 }
             }
 
+            foreach (var partial in created)
+            {
+                try
+                {
+                    if (File.Exists(partial))
+                    {
+                        File.Delete(partial);
+                    }
+                }
+                catch
+                {
+                    // 忽略清理失败
+                }
+            }
+
             return path;
+        }
+    }
+
+    private static async Task<long> CopyWithLimitAsync(
+        Stream source, Stream dest, long limit, CancellationToken ct)
+    {
+        var buffer = new byte[81920];
+        long total = 0;
+        while (true)
+        {
+            var read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return total;
+            }
+
+            total += read;
+            if (total > limit)
+            {
+                throw new InvalidOperationException("ZIP 解压后体积超过上限");
+            }
+
+            await dest.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
         }
     }
 
@@ -1263,9 +1455,9 @@ public sealed class OShareTransferClient
         return sb.ToString();
     }
 
-    private string SenderId => Environment.MachineName.ToLowerInvariant();
+    private string SenderId => "oconnect";
 
-    private string SenderName => Environment.MachineName;
+    private string SenderName => "OConnect";
 
     /// <summary>
     /// 长驻控制面读循环：ack 手机的 downloadRequest，并把手机发来的
@@ -1293,7 +1485,7 @@ public sealed class OShareTransferClient
                     return;
                 }
 
-                _log.Info("Transfer", $"WS ← {Truncate(text, 800)}");
+                _log.Info("Transfer", $"WS ← {LogSensitive.Text(Truncate(text, 800))}");
 
                 var parts = text.Split(':', 3);
                 if (parts.Length < 3)
@@ -1373,7 +1565,7 @@ public sealed class OShareTransferClient
                         if (offer is not null)
                         {
                             _log.Info("Transfer",
-                                $"手机推送请求：taskId={offer.TaskId} 名称={offer.DisplayName} 文件={offer.Items.Count}");
+                                $"手机推送请求：taskId={offer.TaskId} 名称={LogSensitive.Text(offer.DisplayName)} 文件={offer.Items.Count}");
                         }
                     }
                     catch (Exception ex)
@@ -1418,7 +1610,7 @@ public sealed class OShareTransferClient
                     if (taskId is null || peerTaskId == taskId)
                     {
                         _log.Info("Transfer",
-                            $"手机下载状态：taskId={peerTaskId} type={type} reason={reason}");
+                            $"手机下载状态：taskId={peerTaskId} type={type} reason={LogSensitive.Text(reason)}");
                         onPeerStatus?.Invoke(type, reason ?? string.Empty);
                     }
                 }
@@ -1446,6 +1638,7 @@ public sealed class OShareTransferClient
         string url, string targetPath, OShareTransferItem item, Action<long> onProgress, CancellationToken ct)
     {
         Exception? last = null;
+        var host = new Uri(url).Host;
         for (var attempt = 0; attempt < 3; attempt++)
         {
             try
@@ -1458,6 +1651,12 @@ public sealed class OShareTransferClient
             }
             catch (Exception ex)
             {
+                if (HasAuthenticationFailure(ex)
+                    && OShareCertPins.TryGetLastMismatch(host, out var expected, out var actual))
+                {
+                    throw new OShareCertificateChangedException(host, expected, actual, ex);
+                }
+
                 last = ex;
                 _log.Warn("Transfer", $"HTTP 下载第 {attempt + 1} 次失败：{ex.Message}（250ms 后重试）");
                 try
@@ -1524,12 +1723,12 @@ public sealed class OShareTransferClient
     }
 
     /// <summary>按对端地址缓存 HttpClient（连接池/TLS 会话复用），每个 host 绑定各自的证书指纹校验。</summary>
-    private static readonly ConcurrentDictionary<string, HttpClient> DownloadHttpClients = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, HttpClient> _downloadHttpClients = new(StringComparer.OrdinalIgnoreCase);
 
-    private static HttpClient DownloadHttpFor(string url)
+    private HttpClient DownloadHttpFor(string url)
     {
         var host = new Uri(url).Host;
-        return DownloadHttpClients.GetOrAdd(host, static h =>
+        return _downloadHttpClients.GetOrAdd(host, h =>
         {
             var handler = new SocketsHttpHandler
             {
@@ -1549,9 +1748,9 @@ public sealed class OShareTransferClient
 
     /// <summary>
     /// 手机证书指纹校验（TOFU）。首次见到某个 IP 时记录 SHA-256，之后必须一致；
-    /// 不一致返回 false 让 TLS 握手失败，并抛出带说明的异常给上层日志。
+    /// 不一致时：已信任且经由 DataBus 认证的手机允许自动更新指纹；否则返回 false 让上层弹窗确认。
     /// </summary>
-    internal static bool ValidatePeerCertificate(string host, X509Certificate? cert, LogService? log)
+    internal bool ValidatePeerCertificate(string host, X509Certificate? cert, LogService? log)
     {
         var result = OShareCertPins.Check(host, cert, out var actual, out var expected);
         switch (result)
@@ -1562,14 +1761,65 @@ public sealed class OShareTransferClient
                 log?.Info("Transfer", $"首次记录手机传输证书指纹：{host} sha256={actual}");
                 return true;
             case OShareCertPins.CheckResult.Mismatch:
-                log?.Warn("Transfer",
-                    $"手机传输证书指纹不匹配，拒绝连接：{host} 期望={expected} 实际={actual}。" +
-                    "如确认手机重装/更换了设备，可删除 config/oshare-cert-pins.json 后重试。");
+                var autoTrust = false;
+                try
+                {
+                    autoTrust = CanAutoTrustCertificateChange?.Invoke(host) == true;
+                }
+                catch
+                {
+                    // 回调查询失败按未信任处理
+                }
+
+                if (autoTrust)
+                {
+                    OShareCertPins.Trust(host, actual);
+                    log?.Info("Transfer",
+                        $"已信任手机换了传输证书，自动更新指纹：{host} 旧={expected} 新={actual}");
+                    return true;
+                }
+
+                if (!OShareCertPins.WasRejected(host, actual))
+                {
+                    log?.Warn("Transfer",
+                        $"手机传输证书指纹不匹配，拒绝连接：{host} 期望={expected} 实际={actual}。" +
+                        "等待用户弹窗确认是否信任新证书。");
+                }
+
                 return false;
             default:
                 log?.Warn("Transfer", $"手机传输连接未提供证书：{host}");
                 return false;
         }
+    }
+
+    /// <summary>
+    /// 把 TLS 连接失败包装成可读异常；如果就是证书指纹变化，则抛出专用异常让上层弹窗确认，
+    /// 用户确认信任后再重试连接（避免直接判死，也避免静默信任陌生证书）。
+    /// </summary>
+    private static Exception WrapTlsConnectFailure(OShareEndpoint endpoint, string channel, Exception ex)
+    {
+        if (HasAuthenticationFailure(ex)
+            && OShareCertPins.TryGetLastMismatch(endpoint.Host, out var expected, out var actual))
+        {
+            return new OShareCertificateChangedException(endpoint.Host, expected, actual, ex);
+        }
+
+        return new InvalidOperationException(
+            $"连不上手机传输端口 {endpoint.Display}（{channel}）：{ex.Message}", ex);
+    }
+
+    private static bool HasAuthenticationFailure(Exception ex)
+    {
+        for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is AuthenticationException)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // ── TLS / WebSocket 手工实现（官方用 DotNetty，这里用裸 SslStream，避免证书回调限制）──
@@ -1646,7 +1896,7 @@ public sealed class OShareTransferClient
 
     private async Task SendTextAsync(SslStream ssl, string text, CancellationToken ct)
     {
-        _log.Info("Transfer", $"WS → {Truncate(text, 800)}");
+        _log.Info("Transfer", $"WS → {LogSensitive.Text(Truncate(text, 800))}");
         await SendFrameLockedAsync(ssl, 0x1, Encoding.UTF8.GetBytes(text), ct).ConfigureAwait(false);
     }
 
@@ -1817,7 +2067,8 @@ public sealed class OShareTransferClient
         var taskId = RandomNumberGenerator.GetInt32(100000000, int.MaxValue).ToString();
         var file = new OShareUploadFile
         {
-            FileId = "1",
+            // 不用固定 "1"：fileId 是 /download 的访问凭据之一，改成随机数字串，手机原样回传即可。
+            FileId = RandomNumberGenerator.GetInt32(100000000, int.MaxValue).ToString(),
             LocalPath = fileInfo.FullName,
             Name = task.FileName,
             Size = fileInfo.Length,
@@ -1830,14 +2081,14 @@ public sealed class OShareTransferClient
             Files = new[] { file },
         };
 
-        await using var server = await OShareUploadServer.StartAsync(_log, phoneIp, ct).ConfigureAwait(false);
-        server.Register(job);
-
         var localIp = FindLocalIPv4(phoneIp);
         if (string.IsNullOrEmpty(localIp))
         {
             throw new InvalidOperationException("找不到本机局域网 IPv4，手机无法回连 PC 上传服务端");
         }
+
+        await using var server = await OShareUploadServer.StartAsync(_log, phoneIp, ct, localIp).ConfigureAwait(false);
+        server.Register(job);
 
         // 手机端只读 port；ip 字段保留给诊断/其他实现。serverstart 是“通知”，没有回执。
         var announce = JsonSerializer.Serialize(new
@@ -1910,7 +2161,7 @@ public sealed class OShareTransferClient
         }
 
         _log.Info("Transfer",
-            $"手机已确认上传完成：{task.FileName}（taskId={taskId}，files={job.CompletedFiles.Count}/{job.Files.Count}）");
+            $"手机已确认上传完成：{LogSensitive.Text(task.FileName)}（taskId={taskId}，files={job.CompletedFiles.Count}/{job.Files.Count}）");
     }
 
     private static string GuessMimeType(string fileName)
@@ -1996,16 +2247,7 @@ public sealed class OShareTransferClient
     private static string Escape(string? s)
         => (s ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\"");
 
-    private static string Sanitize(string name)
-    {
-        var cleaned = name;
-        foreach (var c in Path.GetInvalidFileNameChars())
-        {
-            cleaned = cleaned.Replace(c, '_');
-        }
-
-        return string.IsNullOrWhiteSpace(cleaned) ? "download.bin" : cleaned;
-    }
+    private static string Sanitize(string name) => TransferPathGuard.SanitizeFileName(name);
 
     private static string Truncate(string s, int max)
         => s.Length <= max ? s : s[..max] + "…";

@@ -1,4 +1,5 @@
 using System.Windows;
+using OConnect.Core.Infrastructure;
 
 namespace OConnect.Wpf.Earbuds;
 
@@ -91,7 +92,7 @@ public sealed class EarbudsHost
         _auto.SnapshotChanged += devices => _lastSnapshot = devices;
         _auto.AutoConnected += info =>
         {
-            AppLog.Runtime($"[earbuds] 自动扫描到已连接耳机：{info.Name}（{info.Mac}）");
+            AppLog.Runtime($"[earbuds] 自动扫描到已连接耳机：{LogSensitive.Text(info.Name)}（{LogSensitive.Text(info.Mac)}）");
             Hub.ConnectDevice(info);
 
             if (_auto?.AutoShow == true)
@@ -155,7 +156,7 @@ public sealed class EarbudsHost
             return;
         }
 
-        AppLog.Runtime($"[earbuds] 回连上次设备：{name}（{mac}）");
+        AppLog.Runtime($"[earbuds] 回连上次设备：{LogSensitive.Text(name)}（{LogSensitive.Text(mac)}）");
         Hub.ConnectDevice(new DeviceInfo(name, mac, vendor));
     }
 

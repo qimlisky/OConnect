@@ -13,7 +13,7 @@ namespace OConnect.Core.Infrastructure;
 ///
 /// <para>兜底：<see cref="LogService"/>、<see cref="HealthLog"/>、<see cref="Breadcrumbs"/> 写出的每条文本
 /// 都会过一遍 <see cref="Sanitize"/>，自动把 IPv4、长十六进制串（KSC/alias/PDID/账号摘要/密文）、
-/// Windows 本机路径替换成占位符；不能靠模式识别的（剪贴板正文、通知正文、base64 公钥、明文报文）
+/// 分隔十六进制字节串/MAC、Windows 本机路径替换成占位符；不能靠模式识别的（剪贴板正文、通知正文、base64 公钥、明文报文）
 /// 在调用点用 <see cref="Text"/> / <see cref="Base64"/> / <see cref="Hex(byte[])"/> 显式遮住。</para>
 /// </summary>
 public static class LogSensitive
@@ -25,6 +25,10 @@ public static class LogSensitive
 
     private static readonly Regex Ipv4 = new(@"(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])", RegexOptions.Compiled);
     private static readonly Regex HexToken = new(@"(?<![0-9A-Fa-f])[0-9A-Fa-f]{6,}(?![0-9A-Fa-f])", RegexOptions.Compiled);
+    // MAC / 空格、冒号、短横分隔的十六进制字节串（HexPreview、蓝牙地址等，单段只有 2 位，HexToken 抓不到）。
+    private static readonly Regex SeparatedHex = new(
+        @"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}(?::|-|\s)){5,}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])",
+        RegexOptions.Compiled);
     private static readonly Regex WinPath = new(@"[A-Za-z]:\\[^\s""'<>|]+", RegexOptions.Compiled);
 
     /// <summary>十六进制字节：Debug 原样输出，Release 返回占位符。</summary>
@@ -51,6 +55,7 @@ public static class LogSensitive
 
         var s = WinPath.Replace(message, "<路径>");
         s = Ipv4.Replace(s, "<IP>");
+        s = SeparatedHex.Replace(s, "<HEX>");
         s = HexToken.Replace(s, "<HEX>");
         return s;
     }

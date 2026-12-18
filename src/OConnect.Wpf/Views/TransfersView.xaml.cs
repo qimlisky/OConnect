@@ -148,7 +148,7 @@ public partial class TransfersView : UserControl, INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            _host.Log.Exception("Transfer", ex, $"操作任务 {task.FileName} 失败");
+            _host.Log.Exception("Transfer", ex, $"操作任务 {LogSensitive.Text(task.FileName)} 失败");
         }
     }
 
@@ -206,7 +206,7 @@ public partial class TransfersView : UserControl, INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            _host.Log.Exception("Transfer", ex, $"拖出文件失败：{task.FileName}");
+            _host.Log.Exception("Transfer", ex, $"拖出文件失败：{LogSensitive.Text(task.FileName)}");
         }
     }
 

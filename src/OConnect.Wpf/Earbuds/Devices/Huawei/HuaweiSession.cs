@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using OConnect.Core.Infrastructure;
 
 
 namespace OConnect.Wpf.Earbuds;
@@ -75,7 +76,7 @@ public sealed class HuaweiSession : EarbudSession
 
         SetConnected(true);
         SetStatus($"已连接 · {HuaweiCatalog.DisplayName(Device.Name)}");
-        NotifyLog($"已连接 {Device.Name}（{Device.Mac}），协议=华为 SPP/RFCOMM 通道 {SppChannel}");
+        NotifyLog($"已连接 {LogSensitive.Text(Device.Name)}（{LogSensitive.Text(Device.Mac)}），协议=华为 SPP/RFCOMM 通道 {SppChannel}");
 
         _txThread = new Thread(TxLoop) { IsBackground = true, Name = "huawei-tx" };
         _txThread.Start();

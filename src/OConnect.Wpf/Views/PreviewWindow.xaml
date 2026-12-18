@@ -35,8 +35,6 @@
                     <Button Content="旋转" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
                             ToolTip="顺时针旋转 90°（按 R）" Click="OnRotateRight" />
                     <StackPanel x:Name="LocalButtons" Orientation="Horizontal">
-                        <Button Content="用默认程序打开" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
-                                Click="OnOpenExternal" />
                         <Button Content="在文件夹中显示" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
                                 Click="OnReveal" />
                     </StackPanel>
@@ -59,7 +57,7 @@
                    HorizontalAlignment="Center" VerticalAlignment="Center"
                    RenderOptions.BitmapScalingMode="HighQuality" />
             <MediaElement x:Name="Player" Visibility="Collapsed" LoadedBehavior="Manual"
-                          UnloadedBehavior="Manual" Stretch="Uniform" />
+                          UnloadedBehavior="Manual" Stretch="Uniform" MediaFailed="OnPlayerFailed" />
             <!-- 看图软件惯例：两侧半透明圆按钮切上一张/下一张，到头自动隐藏 -->
             <Button x:Name="NavLeft" HorizontalAlignment="Left" VerticalAlignment="Center"
                     Margin="10,0,0,0" Width="36" Height="36" Padding="0"

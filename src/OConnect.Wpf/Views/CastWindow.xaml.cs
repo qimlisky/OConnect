@@ -51,13 +51,19 @@ public partial class CastWindow : Window
         Closed += (_, _) =>
         {
             // 投屏是一整屏 BGRA 位图（1080p ≈ 8MB，2K ≈ 20MB）；窗口关掉后别让它跟着
-            // 窗口对象一起留在托管堆里等 GC，先断引用再回调宿主。
+            // 窗口对象一起留在托管堆里等 GC，先断引用再回调宿主（宿主会同步释放
+            // 解码器/音频/帧缓冲，见 CastSessionHost.OnWindowClosed/CloseForPhoneStop）。
             FrameImage.Source = null;
             _bitmap = null;
             _onClosed();
 
-            // 解码器那帧 BGRA 也放掉之后，等 3 秒做一次紧凑 GC + 修剪工作集。
-            MemoryTrim.Schedule();
+            // 宿主收尾完成后再做真正的深度回收（强制 GC + LOH 压缩），而不是只修剪工作集。
+            // 如果另一路投屏或图片预览仍可见，先跳过，避免在用户操作中卡一下；
+            // 这个委托不捕获投屏窗口自身，窗口对象可正常被回收。
+            MemoryTrim.ScheduleDeepRelease(
+                () => !MemoryTrim.HasVisibleWindow<CastWindow>()
+                      && !MemoryTrim.HasVisibleWindow<PreviewWindow>(),
+                delayMs: 1000);
         };
 
         // 视频区就是 RootGrid：黑边由 Image 的 Uniform 产生，坐标换算在 TryMapToVideo。

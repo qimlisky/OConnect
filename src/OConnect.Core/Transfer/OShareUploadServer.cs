@@ -68,11 +68,12 @@ public sealed class OShareUploadJob
     {
         var fileArray = Files.Select(f => new
         {
+            // 不把 PC 本机绝对路径发给手机：filePath 只给一个纯文件名，手机实际通过 /download?taskId&fileId 取文件。
             name = f.Name,
             size = f.Size,
             mimeType = f.MimeType,
             fileId = f.FileId,
-            filePath = f.LocalPath,
+            filePath = f.Name,
         }).ToArray();
 
         return JsonSerializer.Serialize(new
@@ -112,6 +113,15 @@ public sealed class OShareUploadJob
 public sealed class OShareUploadServer : IAsyncDisposable
 {
     private const string WsPath = "/websocket";
+
+    /// <summary>服务端并发连接上限（WS + 下载 + 偶发重试远低于此值，仅防局域网连接洪泛）。</summary>
+    private const int MaxConcurrentConnections = 16;
+
+    /// <summary>单连接完成 TLS + HTTP 请求头的握手超时。</summary>
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(15);
+
+    private int _activeConnections;
+    private long _lastConnectionLimitLogTicks;
 
     private readonly LogService _log;
     private readonly TcpListener _listener;
@@ -158,9 +168,19 @@ public sealed class OShareUploadServer : IAsyncDisposable
     public static async Task<OShareUploadServer> StartAsync(
         LogService log,
         string? expectedPhoneIp = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? bindAddress = null)
     {
-        var listener = new TcpListener(IPAddress.Any, 0);
+        // 优先只绑定本机与手机互通的那块网卡地址；拿不到/解析失败才退回 Any（兼容旧调用）。
+        var bindIp = IPAddress.Any;
+        if (!string.IsNullOrWhiteSpace(bindAddress)
+            && IPAddress.TryParse(bindAddress.Trim(), out var parsedBind)
+            && parsedBind.AddressFamily == AddressFamily.InterNetwork)
+        {
+            bindIp = parsedBind;
+        }
+
+        var listener = new TcpListener(bindIp, 0);
         listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         listener.Start();
         var server = new OShareUploadServer(log, listener);
@@ -179,7 +199,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
             }
         }
 
-        log.Info("Transfer", $"OShare 上传服务端已启动：0.0.0.0:{server._port}（TLS 自签，等手机回连）");
+        log.Info("Transfer", $"OShare 上传服务端已启动：{listener.LocalEndpoint}（TLS 自签，等手机回连）");
         await Task.Yield();
         ct.ThrowIfCancellationRequested();
         return server;
@@ -247,7 +267,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
             // 手机可能卡在 TLS 读循环里；给状态帧一个短超时，不能拖住 PC 的取消收尾
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             await SendWsTextAsync(ws, frame, timeout.Token).ConfigureAwait(false);
-            _log.Info("Transfer", $"已向手机发送上传状态：type={type} taskId={job.TaskId} reason={reason ?? string.Empty}");
+            _log.Info("Transfer", $"已向手机发送上传状态：type={type} taskId={job.TaskId} reason={LogSensitive.Text(reason ?? string.Empty)}");
         }
         catch (Exception ex)
         {
@@ -369,77 +389,120 @@ public sealed class OShareUploadServer : IAsyncDisposable
                 continue;
             }
 
+            if (Interlocked.Increment(ref _activeConnections) > MaxConcurrentConnections)
+            {
+                Interlocked.Decrement(ref _activeConnections);
+                var now = DateTime.UtcNow.Ticks;
+                var last = Interlocked.Read(ref _lastConnectionLimitLogTicks);
+                if (now - last >= TimeSpan.FromSeconds(30).Ticks
+                    && Interlocked.CompareExchange(ref _lastConnectionLimitLogTicks, now, last) == last)
+                {
+                    _log.Warn("Transfer", $"OShare 上传服务端并发连接已达上限 {MaxConcurrentConnections}，拒收新连入");
+                }
+
+                try { client.Dispose(); } catch { /* 已断开 */ }
+                continue;
+            }
+
             _ = Task.Run(() => HandleClientAsync(client, ct), CancellationToken.None);
         }
     }
 
     private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
     {
-        var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
-        _log.Info("Transfer", $"OShare 上传服务端收到 TCP：{remote}");
-        if (_expectedRemoteIp is { } expected && !IsExpectedPhone(client, expected))
-        {
-            // 上传任务只等目标手机回连；其它来源（包括同网段的其它设备）直接掐断，不进 TLS。
-            _log.Warn("Transfer", $"OShare 上传服务端拒绝非目标手机来源：{remote}（期望 {expected}）");
-            client.Dispose();
-            return;
-        }
-
         try
         {
-            using (client)
+            var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
+            _log.Info("Transfer", $"OShare 上传服务端收到 TCP：{remote}");
+            if (_expectedRemoteIp is { } expected && !IsExpectedPhone(client, expected))
             {
-                client.NoDelay = true;
-                var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
-                await ssl.AuthenticateAsServerAsync(
-                        new SslServerAuthenticationOptions
+                // 上传任务只等目标手机回连；其它来源（包括同网段的其它设备）直接掐断，不进 TLS。
+                _log.Warn("Transfer", $"OShare 上传服务端拒绝非目标手机来源：{remote}（期望 {expected}）");
+                client.Dispose();
+                return;
+            }
+
+            try
+            {
+                using (client)
+                {
+                    client.NoDelay = true;
+                    var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+                    HttpRequest request;
+                    using (var hs = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                    {
+                        hs.CancelAfter(HandshakeTimeout);
+                        await ssl.AuthenticateAsServerAsync(
+                                new SslServerAuthenticationOptions
+                                {
+                                    ServerCertificate = Certificate.Value,
+                                    ClientCertificateRequired = false,
+                                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                                },
+                                hs.Token)
+                            .ConfigureAwait(false);
+
+                        request = await ReadHttpRequestAsync(ssl, hs.Token).ConfigureAwait(false);
+                    }
+
+                    // TLS + HTTP 请求头已经完成，后续 WS / 下载是长连接，不再受握手超时约束。
+                    var requestPath = request.Path;
+                    _log.Info("Transfer", $"OShare 上传服务端 HTTP：{request.Method} {requestPath}");
+
+                    if (request.IsWebSocket && request.Path.Equals(WsPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await HandleWebSocketAsync(ssl, request, ct).ConfigureAwait(false);
+                    }
+                    else if (request.Path.Equals("/bigmessage", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase))
                         {
-                            ServerCertificate = Certificate.Value,
-                            ClientCertificateRequired = false,
-                            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                        },
-                        ct)
-                    .ConfigureAwait(false);
+                            await WriteHttpStatusAsync(ssl, 405, "Method Not Allowed", ct).ConfigureAwait(false);
+                            return;
+                        }
 
-                var request = await ReadHttpRequestAsync(ssl, ct).ConfigureAwait(false);
-                var requestTarget = string.IsNullOrEmpty(request.Query)
-                    ? request.Path
-                    : $"{request.Path}?{request.Query.TrimStart('?')}";
-                _log.Info("Transfer", $"OShare 上传服务端 HTTP：{request.Method} {requestTarget}");
+                        await HandleBigMessageAsync(ssl, request, ct).ConfigureAwait(false);
+                    }
+                    else if (request.Path.Equals("/download", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await WriteHttpStatusAsync(ssl, 405, "Method Not Allowed", ct).ConfigureAwait(false);
+                            return;
+                        }
 
-                if (request.IsWebSocket && request.Path.Equals(WsPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    await HandleWebSocketAsync(ssl, request, ct).ConfigureAwait(false);
-                }
-                else if (request.Path.Equals("/bigmessage", StringComparison.OrdinalIgnoreCase))
-                {
-                    await HandleBigMessageAsync(ssl, request, ct).ConfigureAwait(false);
-                }
-                else if (request.Path.Equals("/download", StringComparison.OrdinalIgnoreCase))
-                {
-                    AddDownloadStream(ssl);
-                    try
-                    {
-                        await HandleDownloadAsync(ssl, request, ct).ConfigureAwait(false);
+                        AddDownloadStream(ssl);
+                        try
+                        {
+                            await HandleDownloadAsync(ssl, request, ct).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            RemoveDownloadStream(ssl);
+                        }
                     }
-                    finally
+                    else
                     {
-                        RemoveDownloadStream(ssl);
+                        await WriteHttpStatusAsync(ssl, 404, "Not Found", ct).ConfigureAwait(false);
                     }
-                }
-                else
-                {
-                    await WriteHttpStatusAsync(ssl, 404, "Not Found", ct).ConfigureAwait(false);
                 }
             }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                _log.Warn("Transfer", $"OShare 上传连接 {remote} 在 {HandshakeTimeout.TotalSeconds:0}s 内未完成 TLS/HTTP 握手，已断开");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // 正常收摊
+            }
+            catch (Exception ex)
+            {
+                _log.Warn("Transfer", $"OShare 上传连接 {remote} 断开：{ex.GetType().Name}: {ex.Message}");
+            }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        finally
         {
-            // 正常收摊
-        }
-        catch (Exception ex)
-        {
-            _log.Warn("Transfer", $"OShare 上传连接 {remote} 断开：{ex.GetType().Name}: {ex.Message}");
+            Interlocked.Decrement(ref _activeConnections);
         }
     }
 
@@ -509,7 +572,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
                         break;
                     case 0x1:
                         var text = Encoding.UTF8.GetString(frame.Payload);
-                        _log.Info("Transfer", $"OShare 上传 WS 收到：{Shorten(text)}");
+                        _log.Info("Transfer", $"OShare 上传 WS 收到：{LogSensitive.Text(Shorten(text))}");
                         HandleControlText(text);
                         break;
                     default:
@@ -582,7 +645,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
         var job = _job;
         if (job is null || taskId != job.TaskId)
         {
-            _log.Warn("Transfer", $"big-message 拒绝：taskId={taskId} 不是当前任务 {job?.TaskId}");
+            _log.Warn("Transfer", $"big-message 拒绝：taskId={LogSensitive.Text(taskId)} 不是当前任务");
             await WriteHttpStatusAsync(ssl, 404, "taskId mismatch", ct).ConfigureAwait(false);
             return;
         }
@@ -593,13 +656,13 @@ public sealed class OShareUploadServer : IAsyncDisposable
 
         if (json is null)
         {
-            _log.Warn("Transfer", $"big-message 请求未命中：taskId={taskId} messageId={messageId}");
+            _log.Warn("Transfer", $"big-message 请求未命中：taskId={LogSensitive.Text(taskId)} messageId={LogSensitive.Text(messageId)}");
             await WriteHttpTextAsync(ssl, 200, "OK", "get message failed", "text/plain", ct)
                 .ConfigureAwait(false);
             return;
         }
 
-        _log.Info("Transfer", $"big-message 已返回：messageId={messageId} bytes={json.Length}");
+        _log.Info("Transfer", $"big-message 已返回：messageId={LogSensitive.Text(messageId)} bytes={json.Length}");
         await WriteHttpTextAsync(ssl, 200, "OK", json, "application/json", ct).ConfigureAwait(false);
     }
 
@@ -648,7 +711,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
             var taskId = root.TryGetProperty("taskId", out var tid) ? tid.GetString() : null;
             var type = root.TryGetProperty("type", out var ty) && ty.TryGetInt32(out var n) ? n : 0;
             var reason = root.TryGetProperty("reason", out var re) ? re.GetString() : string.Empty;
-            _log.Info("Transfer", $"手机上传状态：taskId={taskId} type={type} reason={reason}");
+            _log.Info("Transfer", $"手机上传状态：taskId={LogSensitive.Text(taskId)} type={type} reason={LogSensitive.Text(reason)}");
 
             if (type == 1 && taskId == job.TaskId)
             {
@@ -695,7 +758,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
         var fileId = query.TryGetValue("fileId", out var f) ? f : string.Empty;
         if (taskId != job.TaskId)
         {
-            _log.Warn("Transfer", $"上传下载拒绝：taskId={taskId} 不是当前任务 {job.TaskId}");
+            _log.Warn("Transfer", $"上传下载拒绝：taskId={LogSensitive.Text(taskId)} 不是当前任务");
             await WriteHttpStatusAsync(ssl, 404, "taskId mismatch", ct).ConfigureAwait(false);
             return;
         }
@@ -703,7 +766,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
         var file = job.Files.FirstOrDefault(x => x.FileId == fileId);
         if (file is null)
         {
-            _log.Warn("Transfer", $"上传下载拒绝：未知 fileId={fileId}");
+            _log.Warn("Transfer", $"上传下载拒绝：未知 fileId={LogSensitive.Text(fileId)}");
             await WriteHttpStatusAsync(ssl, 404, "fileId not found", ct).ConfigureAwait(false);
             return;
         }
@@ -713,7 +776,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
         var info = new FileInfo(file.LocalPath);
         if (!info.Exists)
         {
-            _log.Warn("Transfer", $"上传源文件消失：{file.LocalPath}");
+            _log.Warn("Transfer", $"上传源文件消失：{LogSensitive.Text(file.LocalPath)}");
             await WriteHttpStatusAsync(ssl, 404, "source missing", ct).ConfigureAwait(false);
             return;
         }
@@ -744,7 +807,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
         await ssl.FlushAsync(ct).ConfigureAwait(false);
 
         _log.Info("Transfer",
-            $"手机开始拉取：{file.Name}（fileId={fileId}，{length} 字节，offset={start}）");
+            $"手机开始拉取：{LogSensitive.Text(file.Name)}（{length} 字节，offset={start}）");
 
         await using var stream = new FileStream(
             file.LocalPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
@@ -770,7 +833,7 @@ public sealed class OShareUploadServer : IAsyncDisposable
         }
 
         await ssl.FlushAsync(ct).ConfigureAwait(false);
-        _log.Info("Transfer", $"手机拉取完成：{file.Name}（本次 {sent} 字节）");
+        _log.Info("Transfer", $"手机拉取完成：{LogSensitive.Text(file.Name)}（本次 {sent} 字节）");
 
         if (file.SentBytes >= file.Size || length >= file.Size)
         {

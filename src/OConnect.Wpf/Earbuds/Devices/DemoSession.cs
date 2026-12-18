@@ -1,4 +1,6 @@
 
+using OConnect.Core.Infrastructure;
+
 namespace OConnect.Wpf.Earbuds;
 
 /// <summary>
@@ -38,7 +40,7 @@ public sealed class DemoSession : EarbudSession
         ResetReadings();
         SetConnected(false);
         SetStatus("连接中…");
-        NotifyLog($"演示模式：{Device.Name}（{Device.Mac}）");
+        NotifyLog($"演示模式：{LogSensitive.Text(Device.Name)}（{LogSensitive.Text(Device.Mac)}）");
 
         _stop = false;
         _thread = new Thread(Run) { IsBackground = true, Name = "demo-session" };

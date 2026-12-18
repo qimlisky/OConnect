@@ -107,14 +107,18 @@ public sealed class TransferManager : IAsyncDisposable
         bool official = false,
         string remoteFileId = "")
     {
-        var directory = localDirectory ?? _settings.Current.DownloadFolder;
+        var directory = Path.GetFullPath(localDirectory ?? _settings.Current.DownloadFolder);
         Directory.CreateDirectory(directory);
+
+        // 远端文件名不可信：去掉路径成分并处理保留名，且不覆盖已有文件。
+        var safeName = TransferPathGuard.SanitizeFileName(entry.Name);
+        var localPath = TransferPathGuard.MakeUniquePath(directory, safeName);
 
         var task = new TransferTask
         {
-            FileName = entry.Name,
+            FileName = safeName,
             RemoteName = string.IsNullOrEmpty(entry.RawName) ? entry.Name : entry.RawName,
-            LocalPath = Path.Combine(directory, entry.Name),
+            LocalPath = localPath,
             RemotePath = entry.RelativePath,
             Direction = TransferDirection.Download,
             DeviceId = device.Id,
@@ -265,7 +269,7 @@ public sealed class TransferManager : IAsyncDisposable
         }
 
         UiThread.Post(() => Tasks.Insert(0, task));
-        _log.Info("Transfer", $"已入队 {task.DirectionText}：{task.FileName}（{TransferTask.FormatSize(task.TotalBytes)}）");
+        _log.Info("Transfer", $"已入队 {task.DirectionText}：{LogSensitive.Text(task.FileName)}（{TransferTask.FormatSize(task.TotalBytes)}）");
         Start(task, 0);
     }
 
@@ -329,7 +333,7 @@ public sealed class TransferManager : IAsyncDisposable
                     task.SpeedBytesPerSecond = 0;
                 });
 
-                _log.Exception("Transfer", ex, $"传输失败：{task.FileName}");
+                _log.Exception("Transfer", ex, $"传输失败：{LogSensitive.Text(task.FileName)}");
                 TaskFailed?.Invoke(this, task);
             }
             finally
@@ -389,7 +393,7 @@ public sealed class TransferManager : IAsyncDisposable
             task.FinishedAt = DateTimeOffset.Now;
         });
 
-        _log.Info("Transfer", $"完成：{task.FileName}（{TransferTask.FormatSize(Math.Max(finalTransferred, finalSize))}）");
+        _log.Info("Transfer", $"完成：{LogSensitive.Text(task.FileName)}（{TransferTask.FormatSize(Math.Max(finalTransferred, finalSize))}）");
         TaskCompleted?.Invoke(this, task);
     }
 

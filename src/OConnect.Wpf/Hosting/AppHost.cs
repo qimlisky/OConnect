@@ -7,10 +7,12 @@ using OConnect.Core.Cast;
 using OConnect.Core.Devices;
 using OConnect.Core.Discovery;
 using OConnect.Core.Infrastructure;
+using OConnect.Core.Media;
 using OConnect.Core.Models;
 using OConnect.Core.Net;
 using OConnect.Core.Tools;
 using OConnect.Core.Transfer;
+using OConnect.Wpf.Views;
 
 namespace OConnect.Wpf.Hosting;
 
@@ -100,6 +102,14 @@ public sealed class AppHost : IAsyncDisposable
     private readonly object _phoneReceiveGate = new();
     private CancellationTokenSource? _phoneReceiveCts;
 
+    private readonly object _certPromptGate = new();
+    private readonly Dictionary<string, Task<bool>> _certPromptTasks = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly object _phoneFailureDialogGate = new();
+    private DateTimeOffset _lastPhoneFailureDialogAt = DateTimeOffset.MinValue;
+    private string _lastPhoneFailureDialogMessage = string.Empty;
+    private bool _phoneFailureDialogVisible;
+
     private bool _started;
 
     private AppHost()
@@ -141,6 +151,10 @@ public sealed class AppHost : IAsyncDisposable
             CastPermitted = addr => CastCapability.Supported && !IsAddressDenied(addr),
             InboundDeviceApproval = ApproveInboundDeviceAsync,
         };
+
+        // 7236 只允许活跃 DataBus 对端或最近收到 rsp_odmf_key 的手机 IP 连接，避免同网段其他主机扫描/伪造。
+        // rsp 结束后手机若中途重连 7236，只要 DataBus 会话还在就仍会放行，不影响正常投屏。
+        Odmf.ActivePeerIpProvider = () => DataBus.HasBusSink ? DataBus.PeerIp : null;
 
         OnetChannel.CastBus = DataBus;
         OnetChannel.SetAppCastCanvas(
@@ -205,6 +219,31 @@ public sealed class AppHost : IAsyncDisposable
         // 传输引擎的真正处理器：少了这两行，传输页就是空壳（审计 275 条发现的坑）。
         // 下载方向由文件页在选中文件时挂（它知道 RemotePath），这里先接上传与手机主动推送。
         PhoneTransfer = new OShareTransferClient(Log, FileApi);
+
+        // 手机每次启动互联服务都可能换自签证书；但传输端点是通过已认证的 DataBus 会话告知 PC 的。
+        // 只有目标 IP 是当前活跃 DataBus 对端、且当前 DataBus 对端设备确实在本机信任表里
+        // （deviceId + 地址同时命中）时才自动更新指纹；否则仍走弹窗确认，防止同网段设备
+        // 冒用手机 IP 或借用已信任设备身份自动替换证书。
+        PhoneTransfer.CanAutoTrustCertificateChange = host =>
+        {
+            var address = PeerAddress.Normalize(host);
+            if (string.IsNullOrEmpty(address)
+                || !DataBus.HasBusSink
+                || !PeerAddress.Same(DataBus.PeerIp, address))
+            {
+                return false;
+            }
+
+            var deviceId = ExtractPdid(DataBus.PeerDeviceId);
+            if (deviceId is null || !IsTrustedPeer(deviceId, address))
+            {
+                Log.Info("Transfer", $"证书变化：{LogSensitive.Text(address)} 的 DataBus 对端不是已信任设备，改为弹窗确认");
+                return false;
+            }
+
+            return true;
+        };
+
         Transfers.OfficialUploadHandler = RunOfficialUploadAsync;
         Transfers.OfficialDownloadHandler = RunOfficialDownloadAsync;
         PhoneTransfer.EndpointAnnounced += StartPhoneReceive;
@@ -281,19 +320,6 @@ public sealed class AppHost : IAsyncDisposable
             throw new InvalidOperationException("还没有 DataBus 会话的 IP（46999 没连上），无法下载");
         }
 
-        // 端口：先吃缓存（页面加载时预热过），缓存失效时重新握手再试一次。
-        var endpoint = PhoneTransfer.LastEndpoint;
-        var usedCachedEndpoint = endpoint is not null;
-        if (endpoint is null)
-        {
-            endpoint = await PhoneTransfer.EnsureEndpointAsync(phoneIp, ct).ConfigureAwait(false);
-        }
-
-        if (endpoint is null)
-        {
-            throw new InvalidOperationException("没拿到手机传输端口（手机没有回 serverstart）");
-        }
-
         // 目录浏览的条目经常没有 fileId：官方拖拽链路允许「随机 fileId + url=手机路径」，
         // 这里同样退到路径直传，不因为缺 fileId 把任务判死。
         var fileId = task.RemoteFileId;
@@ -301,7 +327,7 @@ public sealed class AppHost : IAsyncDisposable
         if (usePathFallback)
         {
             fileId = Guid.NewGuid().ToString("N");
-            Log.Warn("Transfer", $"fileId 缺失，改走路径直传：{task.RemotePath}");
+            Log.Warn("Transfer", $"fileId 缺失，改走路径直传：{LogSensitive.Text(task.RemotePath)}");
         }
 
         var item = new OShareTransferItem
@@ -310,17 +336,15 @@ public sealed class AppHost : IAsyncDisposable
             RemoteUrl = usePathFallback ? task.RemotePath : string.Empty,
             FilePath = task.RemotePath,
             Name = string.IsNullOrEmpty(task.RemoteName) ? task.FileName : task.RemoteName,
-            LocalName = task.FileName,
+            LocalName = TransferPathGuard.SanitizeFileName(task.FileName),
             Size = task.TotalBytes,
             IsFolder = false,
         };
 
         var taskId = RandomNumberGenerator.GetInt32(100000000, int.MaxValue).ToString();
-        var saveDirectory = Path.GetDirectoryName(task.LocalPath);
-        if (string.IsNullOrEmpty(saveDirectory))
-        {
-            saveDirectory = Settings.Current.DownloadFolder;
-        }
+        var saveDirectory = Path.GetFullPath(Path.GetDirectoryName(task.LocalPath) ?? Settings.Current.DownloadFolder);
+        // 二次兜底：确认最终落点仍在该目录内。
+        _ = TransferPathGuard.EnsureInsideDirectory(saveDirectory, item.LocalName);
 
         Directory.CreateDirectory(saveDirectory);
 
@@ -340,31 +364,58 @@ public sealed class AppHost : IAsyncDisposable
             });
         });
 
-        Log.Info("Transfer", $"开始官方下载：{task.FileName}（fileId={fileId}，端口={endpoint.Display}）");
-
-        IReadOnlyList<string> savedPaths;
-        try
+        async Task<IReadOnlyList<string>> DownloadAttemptAsync()
         {
-            savedPaths = await PhoneTransfer
-                .DownloadAsync(endpoint, taskId, new[] { item }, saveDirectory, progress, ct)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException && usedCachedEndpoint)
-        {
-            // 手机每次会话端口都会变，缓存端口过期时不要直接判任务失败。
-            Log.Warn("Transfer", $"缓存端口下载失败（{ex.Message}），重新握手后重试一次");
-            PhoneTransfer.InvalidateEndpoint();
-
-            var fresh = await PhoneTransfer.EnsureEndpointAsync(phoneIp, ct).ConfigureAwait(false);
-            if (fresh is null || fresh.Display == endpoint.Display)
+            // 端口：先吃缓存（页面加载时预热过），缓存失效时重新握手再试一次。
+            var endpoint = PhoneTransfer.LastEndpoint;
+            if (endpoint is not null && !PeerAddress.Same(endpoint.Host, phoneIp))
             {
-                throw;
+                Log.Warn("Transfer",
+                    $"缓存传输端点 {endpoint.Display} 不属于当前手机 {LogSensitive.Text(phoneIp)}，作废重握手");
+                PhoneTransfer.InvalidateEndpoint();
+                endpoint = null;
             }
 
-            savedPaths = await PhoneTransfer
-                .DownloadAsync(fresh, taskId, new[] { item }, saveDirectory, progress, ct)
-                .ConfigureAwait(false);
+            var usedCachedEndpoint = endpoint is not null;
+            if (endpoint is null)
+            {
+                endpoint = await PhoneTransfer.EnsureEndpointAsync(phoneIp, ct).ConfigureAwait(false);
+            }
+
+            if (endpoint is null)
+            {
+                throw new InvalidOperationException("没拿到手机传输端口（手机没有回 serverstart）");
+            }
+
+            Log.Info("Transfer", $"开始官方下载：{LogSensitive.Text(task.FileName)}（fileId={fileId}，端口={endpoint.Display}）");
+
+            try
+            {
+                return await PhoneTransfer
+                    .DownloadAsync(endpoint, taskId, new[] { item }, saveDirectory, progress, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException
+                                       && ex is not OShareCertificateChangedException
+                                       && usedCachedEndpoint)
+            {
+                // 手机每次会话端口都会变，缓存端口过期时不要直接判任务失败。
+                Log.Warn("Transfer", $"缓存端口下载失败（{ex.Message}），重新握手后重试一次");
+                PhoneTransfer.InvalidateEndpoint();
+
+                var fresh = await PhoneTransfer.EnsureEndpointAsync(phoneIp, ct).ConfigureAwait(false);
+                if (fresh is null || fresh.Display == endpoint.Display)
+                {
+                    throw;
+                }
+
+                return await PhoneTransfer
+                    .DownloadAsync(fresh, taskId, new[] { item }, saveDirectory, progress, ct)
+                    .ConfigureAwait(false);
+            }
         }
+
+        var savedPaths = await RunWithPhoneCertificateTrustAsync(DownloadAttemptAsync, ct).ConfigureAwait(false);
 
         // 手机返回的是 ZIP 壳，拆壳后内层文件名可能更完整；落点变了要同步给任务，
         // 否则「打开 / 定位」会去找一个不存在的旧路径。
@@ -381,11 +432,11 @@ public sealed class AppHost : IAsyncDisposable
             Log.Info("Transfer", $"拆壳后落点改为：{actual}");
         }
 
-        Log.Info("Transfer", $"官方下载完成：{task.LocalPath}");
+        Log.Info("Transfer", $"官方下载完成：{LogSensitive.Text(task.LocalPath)}");
     }
 
-    /// <summary>内存预览上限：≤10MB 的图片双击直接读进内存看，一个字节都不落盘。</summary>
-    public const long MemoryPreviewMaxBytes = 10 * 1024 * 1024;
+    /// <summary>内存预览/双击打开上限：≤20MB 的图片或视频。</summary>
+    public const long MemoryPreviewMaxBytes = MediaContentGuard.MaxOpenBytes;
 
     /// <summary>
     /// 双击图片的内存预览下载：协议装配和 <see cref="RunOfficialDownloadAsync"/> 完全同一套
@@ -400,18 +451,6 @@ public sealed class AppHost : IAsyncDisposable
         if (string.IsNullOrEmpty(phoneIp))
         {
             throw new InvalidOperationException("还没有 DataBus 会话的 IP（46999 没连上），无法预览");
-        }
-
-        var endpoint = PhoneTransfer.LastEndpoint;
-        var usedCachedEndpoint = endpoint is not null;
-        if (endpoint is null)
-        {
-            endpoint = await PhoneTransfer.EnsureEndpointAsync(phoneIp, ct).ConfigureAwait(false);
-        }
-
-        if (endpoint is null)
-        {
-            throw new InvalidOperationException("没拿到手机传输端口（手机没有回 serverstart）");
         }
 
         var fileId = entry.FileId;
@@ -433,30 +472,57 @@ public sealed class AppHost : IAsyncDisposable
         };
 
         var taskId = RandomNumberGenerator.GetInt32(100000000, int.MaxValue).ToString();
-        Log.Info("Transfer", $"内存预览：{entry.Name}（{entry.Size / 1024.0 / 1024.0:0.#} MB，端口={endpoint.Display}）");
-
-        try
+        async Task<byte[]> DownloadAttemptAsync()
         {
-            return await PhoneTransfer
-                .DownloadToMemoryAsync(endpoint, taskId, item, MemoryPreviewMaxBytes, progress, ct)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException && usedCachedEndpoint)
-        {
-            // 和落盘下载同一口径：缓存端口过期不算失败，重新握手再试一次。
-            Log.Warn("Transfer", $"缓存端口预览失败（{ex.Message}），重新握手后重试一次");
-            PhoneTransfer.InvalidateEndpoint();
-
-            var fresh = await PhoneTransfer.EnsureEndpointAsync(phoneIp, ct).ConfigureAwait(false);
-            if (fresh is null || fresh.Display == endpoint.Display)
+            var endpoint = PhoneTransfer.LastEndpoint;
+            if (endpoint is not null && !PeerAddress.Same(endpoint.Host, phoneIp))
             {
-                throw;
+                Log.Warn("Transfer",
+                    $"缓存传输端点 {endpoint.Display} 不属于当前手机 {LogSensitive.Text(phoneIp)}，作废重握手");
+                PhoneTransfer.InvalidateEndpoint();
+                endpoint = null;
             }
 
-            return await PhoneTransfer
-                .DownloadToMemoryAsync(fresh, taskId, item, MemoryPreviewMaxBytes, progress, ct)
-                .ConfigureAwait(false);
+            var usedCachedEndpoint = endpoint is not null;
+            if (endpoint is null)
+            {
+                endpoint = await PhoneTransfer.EnsureEndpointAsync(phoneIp, ct).ConfigureAwait(false);
+            }
+
+            if (endpoint is null)
+            {
+                throw new InvalidOperationException("没拿到手机传输端口（手机没有回 serverstart）");
+            }
+
+            Log.Info("Transfer", $"内存预览：{LogSensitive.Text(entry.Name)}（{entry.Size / 1024.0 / 1024.0:0.#} MB，端口={endpoint.Display}）");
+
+            try
+            {
+                return await PhoneTransfer
+                    .DownloadToMemoryAsync(endpoint, taskId, item, MemoryPreviewMaxBytes, progress, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException
+                                       && ex is not OShareCertificateChangedException
+                                       && usedCachedEndpoint)
+            {
+                // 和落盘下载同一口径：缓存端口过期不算失败，重新握手再试一次。
+                Log.Warn("Transfer", $"缓存端口预览失败（{ex.Message}），重新握手后重试一次");
+                PhoneTransfer.InvalidateEndpoint();
+
+                var fresh = await PhoneTransfer.EnsureEndpointAsync(phoneIp, ct).ConfigureAwait(false);
+                if (fresh is null || fresh.Display == endpoint.Display)
+                {
+                    throw;
+                }
+
+                return await PhoneTransfer
+                    .DownloadToMemoryAsync(fresh, taskId, item, MemoryPreviewMaxBytes, progress, ct)
+                    .ConfigureAwait(false);
+            }
         }
+
+        return await RunWithPhoneCertificateTrustAsync(DownloadAttemptAsync, ct).ConfigureAwait(false);
     }
 
     // ------------------------------------------------------------------ //
@@ -476,7 +542,7 @@ public sealed class AppHost : IAsyncDisposable
             throw new InvalidOperationException("还没有 DataBus 会话的 IP（46999 没连上），无法上传");
         }
 
-        Log.Info("Transfer", $"开始官方上传：{task.FileName}（手机 {phoneIp}）");
+        Log.Info("Transfer", $"开始官方上传：{LogSensitive.Text(task.FileName)}（手机 {phoneIp}）");
 
         var meter = new TransferSpeedMeter();
         var progress = new Action<long, long>((transferred, total) =>
@@ -495,7 +561,7 @@ public sealed class AppHost : IAsyncDisposable
         });
 
         await PhoneTransfer.UploadAsync(phoneIp, task, progress, ct).ConfigureAwait(false);
-        Log.Info("Transfer", $"官方上传完成：{task.FileName}");
+        Log.Info("Transfer", $"官方上传完成：{LogSensitive.Text(task.FileName)}");
 
         await RelocateUploadedFileAsync(task, ct).ConfigureAwait(false);
     }
@@ -531,7 +597,7 @@ public sealed class AppHost : IAsyncDisposable
         if (!FileApi.HasSession)
         {
             Log.Warn("Transfer",
-                $"文件已收进手机默认目录（{PhoneUploadLandingDir}），但 DataBus 没会话，搬不到 {targetDir}/");
+                $"文件已收进手机默认目录（{PhoneUploadLandingDir}），但 DataBus 没会话，搬不到 {LogSensitive.Text(targetDir)}/");
             return;
         }
 
@@ -539,7 +605,7 @@ public sealed class AppHost : IAsyncDisposable
         if (landed is null)
         {
             Log.Warn("Transfer",
-                $"上传完成，但在 {PhoneUploadLandingDir} 里没找到「{task.FileName}」，没有搬移");
+                $"上传完成，但在 {PhoneUploadLandingDir} 里没找到「{LogSensitive.Text(task.FileName)}」，没有搬移");
             return;
         }
 
@@ -557,17 +623,17 @@ public sealed class AppHost : IAsyncDisposable
                 if (!renamed.Success)
                 {
                     Log.Warn("Transfer",
-                        $"目标已有「{moveName}」，改名 {unique} 也没成功（code={renamed.Code}），文件留在 {source}");
+                        $"目标已有「{LogSensitive.Text(moveName)}」，改名 {LogSensitive.Text(unique)} 也没成功（code={renamed.Code}），文件留在 {LogSensitive.Text(source)}");
                     return;
                 }
 
-                Log.Info("Transfer", $"目标已有同名文件，新文件改名为：{unique}");
+                Log.Info("Transfer", $"目标已有同名文件，新文件改名为：{LogSensitive.Text(unique)}");
                 source = $"{PhoneUploadLandingDir}/{unique}";
                 moveName = unique;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Log.Exception("Transfer", ex, $"重名改名失败，文件留在 {source}");
+                Log.Exception("Transfer", ex, $"重名改名失败，文件留在 {LogSensitive.Text(source)}");
                 return;
             }
         }
@@ -579,23 +645,23 @@ public sealed class AppHost : IAsyncDisposable
                 var result = await FileApi.MoveAsync(source, moveName, targetDir, ct).ConfigureAwait(false);
                 if (result.Success)
                 {
-                    Log.Info("Transfer", $"已搬到目标目录：{source} → {targetDir}/{moveName}");
+                    Log.Info("Transfer", $"已搬到目标目录：{LogSensitive.Text($"{source} → {targetDir}/{moveName}")}");
                     return;
                 }
 
                 // 1100 / 2048 是官方文档里点名的特殊分支（目标无效 / 重名），单独记清楚。
                 Log.Warn("Transfer",
-                    $"搬移第 {attempt} 次未成功（status={result.StatusCode} code={result.Code}）：{source} → {targetDir}/");
+                    $"搬移第 {attempt} 次未成功（status={result.StatusCode} code={result.Code}）：{LogSensitive.Text($"{source} → {targetDir}/")}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Log.Exception("Transfer", ex, $"搬移失败（第 {attempt} 次）：{source} → {targetDir}/");
+                Log.Exception("Transfer", ex, $"搬移失败（第 {attempt} 次）：{LogSensitive.Text($"{source} → {targetDir}/")}");
             }
 
             await Task.Delay(500, ct).ConfigureAwait(false);
         }
 
-        Log.Warn("Transfer", $"上传完成但没能搬走，文件留在 {source}");
+        Log.Warn("Transfer", $"上传完成但没能搬走，文件留在 {LogSensitive.Text(source)}");
     }
 
     /// <summary>轮询手机默认接收目录，直到看到这次上传的文件（最多约 4 秒）。</summary>
@@ -740,10 +806,15 @@ public sealed class AppHost : IAsyncDisposable
             {
                 Log.Info("Transfer", "手机推送接收已取消");
             }
+            catch (OShareCertificateChangedException ex)
+            {
+                // 用户刚在弹窗里拒绝了新证书（或弹窗失败），已明确告知，不再重复弹错误框。
+                Log.Warn("Transfer", $"手机推送连接证书未通过：{ex.Message}");
+            }
             catch (Exception ex)
             {
                 Log.Exception("Transfer", ex, $"手机推送接收失败（{endpoint.Display}）");
-                NotifyTransfer("手机文件接收失败", ex.Message);
+                ShowPhoneTransferFailureDialog(ex);
             }
             finally
             {
@@ -765,18 +836,20 @@ public sealed class AppHost : IAsyncDisposable
         var directory = Settings.Current.DownloadFolder;
         Directory.CreateDirectory(directory);
 
-        var result = await PhoneTransfer.ReceivePhoneSendAsync(
-            endpoint,
-            directory,
-            TimeSpan.FromSeconds(25),
-            offer =>
-            {
-                Log.Info("Transfer",
-                    $"手机发来 {offer.DisplayName}（{offer.Items.Count} 个文件），保存到 {directory}");
-                NotifyTransfer("手机发来的文件",
-                    $"正在接收 {offer.DisplayName}（{offer.Items.Count} 个文件）");
-            },
-            null,
+        var result = await RunWithPhoneCertificateTrustAsync(
+            () => PhoneTransfer.ReceivePhoneSendAsync(
+                endpoint,
+                directory,
+                TimeSpan.FromSeconds(25),
+                offer =>
+                {
+                    Log.Info("Transfer",
+                        $"手机发来 {LogSensitive.Text(offer.DisplayName)}（{offer.Items.Count} 个文件），保存到 {LogSensitive.Text(directory)}");
+                    NotifyTransfer("手机发来的文件",
+                        $"正在接收 {offer.DisplayName}（{offer.Items.Count} 个文件）");
+                },
+                null,
+                cts.Token),
             cts.Token).ConfigureAwait(false);
 
         if (result.Offer is null)
@@ -799,7 +872,202 @@ public sealed class AppHost : IAsyncDisposable
             count == 1
                 ? $"{Path.GetFileName(result.SavedPaths[0])} 已保存到 {folder}"
                 : $"{count} 个文件已保存到 {folder}");
-        Log.Info("Transfer", $"手机推送完成：{count} 个文件 → {folder}");
+        Log.Info("Transfer", $"手机推送完成：{count} 个文件 → {LogSensitive.Text(folder)}");
+    }
+
+    /// <summary>
+    /// 证书变化时不能直接判死，也不能静默信任：弹窗让用户确认后更新固定指纹，再重试原操作一次。
+    /// 最多重试两次，防止用户确认后证书又立刻变化导致死循环。
+    /// </summary>
+    private async Task<T> RunWithPhoneCertificateTrustAsync<T>(
+        Func<Task<T>> action, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await action().ConfigureAwait(false);
+            }
+            catch (OShareCertificateChangedException ex) when (attempt < 2)
+            {
+                Log.Warn("Transfer", $"手机传输证书已变化（{ex.Host}），等待用户弹窗确认后重试");
+                if (!await EnsurePhoneCertificateTrustedAsync(ex, ct).ConfigureAwait(false))
+                {
+                    throw;
+                }
+            }
+        }
+    }
+
+    private async Task<bool> EnsurePhoneCertificateTrustedAsync(
+        OShareCertificateChangedException ex, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (OShareCertificateTrust.WasRejected(ex.Host, ex.ActualFingerprint))
+        {
+            return false;
+        }
+
+        var key = ex.Host + "|" + ex.ActualFingerprint;
+        Task<bool> task;
+        lock (_certPromptGate)
+        {
+            if (!_certPromptTasks.TryGetValue(key, out var existing))
+            {
+                existing = PromptTrustPhoneCertificateOnUiAsync(ex);
+                _certPromptTasks[key] = existing;
+                _ = existing.ContinueWith(_ =>
+                {
+                    lock (_certPromptGate)
+                    {
+                        if (_certPromptTasks.TryGetValue(key, out var current)
+                            && ReferenceEquals(current, existing))
+                        {
+                            _certPromptTasks.Remove(key);
+                        }
+                    }
+                }, TaskScheduler.Default);
+            }
+
+            task = existing;
+        }
+
+        return await task.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    private Task<bool> PromptTrustPhoneCertificateOnUiAsync(OShareCertificateChangedException ex)
+    {
+        var app = Application.Current;
+        if (app?.Dispatcher is null)
+        {
+            return Task.FromResult(false);
+        }
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Show()
+        {
+            try
+            {
+                var trusted = ConfirmWindow.Ask(
+                    "手机传输证书已变化",
+                    $"手机 {ex.Host} 的传输端口证书和上次记录不一致。\n\n" +
+                    $"上次指纹：{ShortFingerprint(ex.ExpectedFingerprint)}\n" +
+                    $"本次指纹：{ShortFingerprint(ex.ActualFingerprint)}\n\n" +
+                    "如果这是你的手机（例如系统更新或重装互联服务后证书变化），点「信任新证书」继续；" +
+                    "如果不是，请点「取消」，防止连接到陌生设备。",
+                    okText: "信任新证书",
+                    cancelText: "取消",
+                    glyph: "\uE7BA",
+                    owner: app.MainWindow,
+                    safeDefault: true);
+                if (trusted)
+                {
+                    OShareCertificateTrust.Trust(ex.Host, ex.ActualFingerprint);
+                    Log.Info("Transfer", $"用户已信任手机新传输证书：{ex.Host} 新指纹={ex.ActualFingerprint}");
+                }
+                else
+                {
+                    OShareCertificateTrust.Reject(ex.Host, ex.ActualFingerprint);
+                    Log.Warn("Transfer", $"用户拒绝信任手机新传输证书：{ex.Host} 新指纹={ex.ActualFingerprint}");
+                }
+
+                tcs.TrySetResult(trusted);
+            }
+            catch (Exception error)
+            {
+                Log.Exception("Transfer", error, "显示手机传输证书确认弹窗失败");
+                tcs.TrySetResult(false);
+            }
+        }
+
+        try
+        {
+            app.Dispatcher.BeginInvoke(new Action(Show));
+        }
+        catch (Exception error)
+        {
+            Log.Exception("Transfer", error, "派发手机传输证书确认弹窗失败");
+            tcs.TrySetResult(false);
+        }
+
+        return tcs.Task;
+    }
+
+    private static string ShortFingerprint(string fingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(fingerprint))
+        {
+            return "（无）";
+        }
+
+        return fingerprint.Length <= 24 ? fingerprint : fingerprint[..24] + "…";
+    }
+
+    /// <summary>
+    /// 手机连接/接收失败走应用内弹窗（不再是 Windows 托盘通知），同类错误 60 秒内只弹一次。
+    /// </summary>
+    private void ShowPhoneTransferFailureDialog(Exception ex)
+    {
+        var app = Application.Current;
+        if (app?.Dispatcher is null)
+        {
+            Log.Warn("Transfer", $"手机连接失败（{ex.Message}），当前没有可用 UI 线程，未弹窗");
+            return;
+        }
+
+        var body = ex.Message + "\n\n请确认手机端「OPPO 互联 / 互传」已开启，且手机与电脑在同一 Wi-Fi 下。";
+        var now = DateTimeOffset.Now;
+        lock (_phoneFailureDialogGate)
+        {
+            if (_phoneFailureDialogVisible)
+            {
+                return;
+            }
+
+            if (string.Equals(_lastPhoneFailureDialogMessage, body, StringComparison.Ordinal)
+                && now - _lastPhoneFailureDialogAt < TimeSpan.FromSeconds(60))
+            {
+                Log.Info("Transfer", "手机连接失败弹窗 60 秒内已提示过同类错误，本次不重复弹出");
+                return;
+            }
+
+            _phoneFailureDialogVisible = true;
+            _lastPhoneFailureDialogAt = now;
+            _lastPhoneFailureDialogMessage = body;
+        }
+
+        void Show()
+        {
+            try
+            {
+                ConfirmWindow.Info("手机连接失败", body, "知道了", "\uE7BA", app.MainWindow);
+            }
+            catch (Exception error)
+            {
+                Log.Exception("Transfer", error, "显示手机连接失败弹窗异常");
+            }
+            finally
+            {
+                lock (_phoneFailureDialogGate)
+                {
+                    _phoneFailureDialogVisible = false;
+                }
+            }
+        }
+
+        try
+        {
+            app.Dispatcher.BeginInvoke(new Action(Show));
+        }
+        catch (Exception error)
+        {
+            lock (_phoneFailureDialogGate)
+            {
+                _phoneFailureDialogVisible = false;
+            }
+
+            Log.Exception("Transfer", error, "派发手机连接失败弹窗异常");
+        }
     }
 
     /// <summary>传输结果提示走托盘气泡（和手机通知区分开，不占通知列表）。</summary>
@@ -1319,7 +1587,7 @@ public sealed class AppHost : IAsyncDisposable
 
         if (!Settings.Current.EnableNotificationSync)
         {
-            Log.Debug("Notice", $"已关闭「接收手机通知」，丢弃：{item.AppName} / {item.DisplayTitle}");
+            Log.Debug("Notice", $"已关闭「接收手机通知」，丢弃：{LogSensitive.Text(item.AppName)} / {LogSensitive.Text(item.DisplayTitle)}");
             return;
         }
 
@@ -1341,13 +1609,13 @@ public sealed class AppHost : IAsyncDisposable
 
             if (!_listedNoticeKeys.Add(listKey))
             {
-                Log.Debug("Notice", $"[NOTICE] 已在列表，跳过：{item.AppName} / {item.DisplayTitle}");
+                Log.Debug("Notice", $"[NOTICE] 已在列表，跳过：{LogSensitive.Text(item.AppName)} / {LogSensitive.Text(item.DisplayTitle)}");
                 return;
             }
         }
 
         Notifications.Add(item);
-        Log.Info("Notice", $"[NOTICE] 进列表：{item.AppName} / {item.DisplayTitle}"
+        Log.Info("Notice", $"[NOTICE] 进列表：{LogSensitive.Text(item.AppName)} / {LogSensitive.Text(item.DisplayTitle)}"
                            + (item.HasIcon ? "（带图标）" : "（无图标）"));
 
         if (!Settings.Current.ShowNotificationToast)
@@ -1358,7 +1626,7 @@ public sealed class AppHost : IAsyncDisposable
         var appKey = NoticeAppKey(item);
         if (IsNoticeMuted(appKey))
         {
-            Log.Info("Notice", $"按设置跳过 {item.AppName}（{appKey}）的通知：{item.DisplayTitle}");
+            Log.Info("Notice", $"按设置跳过 {LogSensitive.Text(item.AppName)}（{LogSensitive.Text(appKey)}）的通知：{LogSensitive.Text(item.DisplayTitle)}");
             return;
         }
 
@@ -1377,14 +1645,14 @@ public sealed class AppHost : IAsyncDisposable
                 var mode = Settings.Current.StartupNoticeMode;
                 if (mode == 2)
                 {
-                    Log.Info("Notice", $"[存量] 只进列表不提醒：{item.AppName} / {item.DisplayTitle}");
+                    Log.Info("Notice", $"[存量] 只进列表不提醒：{LogSensitive.Text(item.AppName)} / {LogSensitive.Text(item.DisplayTitle)}");
                     return;
                 }
 
                 if (mode == 0)
                 {
                     Interlocked.Increment(ref _noticeBacklogCount);
-                    Log.Info("Notice", $"[存量] 进列表，窗口结束后汇总：{item.AppName} / {item.DisplayTitle}");
+                    Log.Info("Notice", $"[存量] 进列表，窗口结束后汇总：{LogSensitive.Text(item.AppName)} / {LogSensitive.Text(item.DisplayTitle)}");
                     return;
                 }
             }
@@ -1473,7 +1741,7 @@ public sealed class AppHost : IAsyncDisposable
                     Devices.MarkConnected(device.Id);
                 }
 
-                Log.Info("Session", $"已连接 {device.DisplayName}（{device.EndpointText}）");
+                Log.Info("Session", $"已连接 {LogSensitive.Text(device.DisplayName)}（{device.EndpointText}）");
             }
             catch (Exception ex)
             {
@@ -1503,7 +1771,7 @@ public sealed class AppHost : IAsyncDisposable
         }
 
         Devices.MarkDisconnected(current.Id);
-        Log.Info("Session", $"已断开连接（{current.DisplayName}）");
+        Log.Info("Session", $"已断开连接（{LogSensitive.Text(current.DisplayName)}）");
     }
 
     /// <summary>
@@ -1543,7 +1811,7 @@ public sealed class AppHost : IAsyncDisposable
 
             var dropped = Onet.DropPeerConnections("用户断开设备")
                         + DataBus.DropPeerConnections("用户断开设备");
-            Log.Info("Session", $"已断开 {device.DisplayName}：关闭 {dropped} 条连接，"
+            Log.Info("Session", $"已断开 {LogSensitive.Text(device.DisplayName)}：关闭 {dropped} 条连接，"
                                 + "自动重连已暂停、连入已拒收 —— 点「连接」才会恢复");
         });
     }
@@ -1611,7 +1879,7 @@ public sealed class AppHost : IAsyncDisposable
 
         var dropped = Onet.DropPeerConnections("程序退出")
                     + DataBus.DropPeerConnections("程序退出");
-        Log.Info("Session", $"退出前已断开连接：关闭 {dropped} 条链路（{(peers.Count == 0 ? "无历史设备" : string.Join(", ", peers))}）");
+        Log.Info("Session", $"退出前已断开连接：关闭 {dropped} 条链路（{(peers.Count == 0 ? "无历史设备" : LogSensitive.Text(string.Join(", ", peers)))}）");
 
         try
         {
@@ -1764,7 +2032,7 @@ public sealed class AppHost : IAsyncDisposable
 
             if (_seenNoticeKeys.ContainsKey(key))
             {
-                Log.Debug("Notice", $"[NOTICE] 快照重推，跳过：{item.AppName} / {item.DisplayTitle}");
+                Log.Debug("Notice", $"[NOTICE] 快照重推，跳过：{LogSensitive.Text(item.AppName)} / {LogSensitive.Text(item.DisplayTitle)}");
                 return false;
             }
 
@@ -1851,7 +2119,7 @@ public sealed class AppHost : IAsyncDisposable
         // 全屏（玩游戏 / 放 PPT / 全屏视频）时按设置处理：不弹 / 透明弹 / 照常弹（#450/#451）。
         if (!TryGetNoticeBackdrop(out var backdrop))
         {
-            Log.Info("Notice", $"[全屏] 只进列表不打扰：{item.DisplayAppName} / {title}");
+            Log.Info("Notice", $"[全屏] 只进列表不打扰：{LogSensitive.Text(item.DisplayAppName)} / {LogSensitive.Text(title)}");
             return;
         }
 
@@ -1889,7 +2157,7 @@ public sealed class AppHost : IAsyncDisposable
         }
         else if (!TryGetNoticeBackdrop(out backdrop))
         {
-            Log.Info("Notice", $"[全屏] 不弹提示：{appName} / {title}");
+            Log.Info("Notice", $"[全屏] 不弹提示：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}");
             return;
         }
         // Win11 上「系统通知」这条托盘气泡路对普通桌面进程不可靠：Shell_NotifyIcon
@@ -1904,7 +2172,7 @@ public sealed class AppHost : IAsyncDisposable
         if (!useOverlay)
         {
             BalloonPresenter!(title, body, null);
-            Log.Info("Notice", $"[NOTICE] 系统通知：{appName} / {title}");
+            Log.Info("Notice", $"[NOTICE] 系统通知：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}");
             return;
         }
 
@@ -1917,7 +2185,7 @@ public sealed class AppHost : IAsyncDisposable
             title, body, Settings.Current.NoticeToastSeconds, icon, appName, backdrop,
             Settings.Current.NoticeToastAutoHeightBeta,
             Settings.Current.NoticeToastMaxHeight);
-        Log.Info("Notice", $"[NOTICE] 自绘浮层：{appName} / {title}（背景 {backdrop:0.##}）");
+        Log.Info("Notice", $"[NOTICE] 自绘浮层：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}（背景 {backdrop:0.##}）");
     }
 
     private void RememberNoticeApp(string key, string displayName)

@@ -47,6 +47,18 @@ public sealed class OnetChannel : IDisposable
     /// </summary>
     private readonly ConcurrentDictionary<TcpClient, byte> _clients = new();
 
+    /// <summary>单实例并发连接上限（正常手机主通道 + DataBus + 偶发重试远低于此值，仅防局域网连接洪泛）。</summary>
+    private const int MaxConcurrentClients = 64;
+
+    /// <summary>入站连接完成首轮握手（ONet 首帧或 DataBus 首包）的最长时间。</summary>
+    private static readonly TimeSpan InboundHandshakeTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>尚未完成首轮握手的入站连接；超时后强制关闭。</summary>
+    private readonly ConcurrentDictionary<TcpClient, byte> _inboundHandshakes = new();
+
+    private long _lastConnectionLimitLogTicks;
+    private long _lastHandshakeTimeoutLogTicks;
+
     /// <summary>
     /// 用户显式断开过的对端（归一化 IP）。在名单里时**拒收它主动连进来**：
     /// 无感连接下手机每 ~20s 就会自己拨回来，只断 TCP 不拒收，「断开」撑不过一轮广播。
@@ -620,12 +632,12 @@ public sealed class OnetChannel : IDisposable
     public int DataBusPort { get; set; }
 
     /// <summary>
-    /// 「剪贴板同步」开关。只影响两件事：DataBus 基线里 <c>clipboard_state_first_time</c> 的
-    /// <c>state</c> 取值，以及是否响应手机关联的开关状态。**不**影响
-    /// <see cref="SendClipboardAsync"/>（那条由调用方自己判断）。
-    /// 由 App 层在用户拨设置开关时写入（见 <c>ClipboardSyncService.Configure</c>）。
+    /// 「剪贴板同步」开关。影响 DataBus 基线里 <c>clipboard_state_first_time</c> 的
+    /// <c>state</c> 取值、是否响应/触发 <see cref="RemoteClipboardTextReceived"/>，
+    /// 以及剪贴板入站是否接收（<see cref="SendClipboardAsync"/> 由调用方自行判断）。
+    /// 默认关闭；由 App 层在启动/用户拨设置开关时写入（见 <c>ClipboardSyncService.Configure</c>）。
     /// </summary>
-    public bool ClipboardSyncEnabled { get; set; } = true;
+    public bool ClipboardSyncEnabled { get; set; }
 
     /// <summary>「暂无可用 DataBus 会话」这条日志已打过几次（前 3 次 Info，之后降 Debug）。</summary>
     private int _clipboardNoSinkCount;
@@ -876,6 +888,12 @@ public sealed class OnetChannel : IDisposable
 
     private static int ReadDbsUplinkDumpCount()
     {
+        // Release 日志脱敏模式：不落密文抽样（避免 hex/可打印片段绕过脱敏进入正式日志）。
+        if (!LogSensitive.Enabled)
+        {
+            return 0;
+        }
+
         var raw = Environment.GetEnvironmentVariable("OCONNECT_DBS_UPLINK_DUMP");
         return int.TryParse(raw, out var parsed) ? parsed : 3;
     }
@@ -1483,9 +1501,76 @@ public sealed class OnetChannel : IDisposable
                 continue;
             }
 
+            if (ct.IsCancellationRequested)
+            {
+                try { client.Close(); } catch { /* 停止中 */ }
+                break;
+            }
+
+            if (_clients.Count >= MaxConcurrentClients)
+            {
+                LogThrottledWarning(ref _lastConnectionLimitLogTicks,
+                    $"{Port}：并发连接已达上限 {MaxConcurrentClients}，拒收新连入");
+                try { client.Close(); } catch { /* 关一条刚拒收的连接失败无所谓 */ }
+                continue;
+            }
+
             _clients[client] = 0;
-            _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+            StartInboundHandshakeWatchdog(client, ct);
+            // 不用 ct 作为 Task.Run 的取消令牌：避免刚好在 accept 后取消时任务根本不执行，
+            // 导致 _clients / _inboundHandshakes 里的条目和 socket 泄漏。
+            _ = Task.Run(() => HandleClientAsync(client, ct), CancellationToken.None);
         }
+    }
+
+    private void StartInboundHandshakeWatchdog(TcpClient client, CancellationToken ct)
+    {
+        _inboundHandshakes[client] = 0;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(InboundHandshakeTimeout, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (!_inboundHandshakes.TryRemove(client, out _))
+            {
+                return;
+            }
+
+            LogThrottledWarning(ref _lastHandshakeTimeoutLogTicks,
+                $"{Port}：入站连接 {InboundHandshakeTimeout.TotalSeconds:0}s 内未完成首轮握手，强制断开");
+            try
+            {
+                client.Close();
+            }
+            catch
+            {
+                // 已断开
+            }
+        }, CancellationToken.None);
+    }
+
+    private void MarkInboundHandshakeComplete(TcpClient client)
+    {
+        _inboundHandshakes.TryRemove(client, out _);
+    }
+
+    private void LogThrottledWarning(ref long lastTicks, string message)
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var last = Interlocked.Read(ref lastTicks);
+        if (now - last < TimeSpan.FromSeconds(30).Ticks
+            || Interlocked.CompareExchange(ref lastTicks, now, last) != last)
+        {
+            return;
+        }
+
+        _log.Warn("ONet", message);
     }
 
     /// <summary>
@@ -1824,6 +1909,7 @@ public sealed class OnetChannel : IDisposable
 
                     if (dataChannel)
                     {
+                        MarkInboundHandshakeComplete(client);
                         await DrainAfFramesAsync(stream, peer, pending, af, ct).ConfigureAwait(false);
                         continue;
                     }
@@ -1845,6 +1931,7 @@ public sealed class OnetChannel : IDisposable
                     if (frames.Count > 0 && !sessionStarted)
                     {
                         sessionStarted = true;
+                        MarkInboundHandshakeComplete(client);
                         ResetSessionState();
 
                         // 主动拨号时 hello 是我们先发的，ResetSessionState 会把 _helloReplied 清零，
@@ -1903,6 +1990,7 @@ public sealed class OnetChannel : IDisposable
             }
 
             _clients.TryRemove(client, out _);
+            _inboundHandshakes.TryRemove(client, out _);
             _scpPrivate = null;
             Interlocked.Decrement(ref _activeConnections);
             _log.Info("ONet", $"连接已断开：{peer}");
@@ -2125,14 +2213,15 @@ public sealed class OnetChannel : IDisposable
             }
         }
 
-        _log.Info("AF", $"[AF-CTRL] cmd=0x{cmd:X4} {length}B（{peer}）第 {ordinal} 次"
-                          + $"{(runs.Length > 0 ? " 明文：" + runs : " 无可打印串")}"
-                          + $" | {HexPreview(payload, 96)}");
+        var detail = LogSensitive.Enabled
+            ? $"{(runs.Length > 0 ? " 明文：" + runs : " 无可打印串")} | {HexPreview(payload, 96)}"
+            : string.Empty;
+        _log.Info("AF", $"[AF-CTRL] cmd=0x{cmd:X4} {length}B（{peer}）第 {ordinal} 次{detail}");
 
         if (clipboard)
         {
             // 剪贴板相关：无论见过几次都留下来，这是「手机到底认不认我们的 provider」的唯一直接证据
-            _log.Info("AF", $"[AF-CLIP] 控制帧里出现剪贴板字样 cmd=0x{cmd:X4} {length}B（{peer}）：{runs}");
+            _log.Info("AF", $"[AF-CLIP] 控制帧里出现剪贴板字样 cmd=0x{cmd:X4} {length}B（{peer}）：{LogSensitive.Text(runs)}");
         }
     }
 
@@ -2360,7 +2449,7 @@ public sealed class OnetChannel : IDisposable
 
                 // 「内容读不出」这句以前是**结论**，其实是**没看**。先按次抽样 dump 一小段，
                 // 判据：密文应当毫无结构（无 `{`、无 `Oplus_`、无可打印长串）；明文则一眼能认。
-                if (_dbsUplinkDumpsLeft > 0 && Interlocked.Decrement(ref _dbsUplinkDumpsLeft) >= 0)
+                if (LogSensitive.Enabled && _dbsUplinkDumpsLeft > 0 && Interlocked.Decrement(ref _dbsUplinkDumpsLeft) >= 0)
                 {
                     _log.Info("ONet", $"DBS 上行抽样（{peer}）{length}B dump={Math.Min(DbsUplinkDumpBytes, length)}B："
                                       + HexPreview(payload, DbsUplinkDumpBytes));
@@ -2843,7 +2932,7 @@ public sealed class OnetChannel : IDisposable
             //   现在 MatchCastIntent 只按字段名分类，看不到完整字段（比如有没有 startMirror 之外的
             //   标记、有没有 sessionId / 是否带「恢复」语义），先把它原样落盘，下一次真机就有答案。
             var sample = text.Length > 900 ? text.Substring(0, 900) + "…" : text;
-            _log.Info("ONet", $"[GATE] 投屏请求原文（{peer}，{frameLength}B，{via}）：{sample}");
+            _log.Info("ONet", $"[GATE] 投屏请求原文（{peer}，{frameLength}B，{via}）：{LogSensitive.Text(sample)}");
 
             if (intent == "phone_start_mirror" && AfUplinkCrypto.IsStartMirror(text))
             {
@@ -2861,10 +2950,12 @@ public sealed class OnetChannel : IDisposable
         if (text.Contains("IcdfStatus", StringComparison.Ordinal))
         {
             _log.Info("CLIP", $"[CLIP] 手机报回 IcdfStatus（{peer}，{frameLength}B，{via}）："
-                              + Truncate(text.Replace("\r", " ").Replace("\n", " "), 160));
+                              + LogSensitive.Text(Truncate(text.Replace("\r", " ").Replace("\n", " "), 160)));
         }
 
-        if (DataBusProtocol.TryExtractClipboardText(text, out var remoteCl) && remoteCl.Length > 0)
+        if (ClipboardSyncEnabled
+            && DataBusProtocol.TryExtractClipboardText(text, out var remoteCl)
+            && remoteCl.Length > 0)
         {
             // 手机剪贴板走这条：密文解出 → clipboard_data → 写本机剪贴板。
             _log.Info("ONet", $"[CLIP] 从密文解出手机剪贴板（{peer}，{frameLength}B，{remoteCl.Length} 字，{via}）："
@@ -2880,8 +2971,7 @@ public sealed class OnetChannel : IDisposable
         {
             if (DataBusProtocol.TryParsePhoneAppList(text, out var apps) && apps.Count > 0)
             {
-                _log.Info("ONet", $"[APP] 收到手机应用列表 {apps.Count} 个（{peer}，{frameLength}B，{via}）："
-                                  + string.Join("、", apps.Take(5).Select(a => a.DisplayName + "=" + a.Id)));
+                _log.Info("ONet", $"[APP] 收到手机应用列表 {apps.Count} 个（{peer}，{frameLength}B，{via}）");
                 RemoteAppListReceived?.Invoke(apps);
                 AppListSink?.Invoke(apps);
             }
@@ -2889,7 +2979,7 @@ public sealed class OnetChannel : IDisposable
             {
                 _log.Info("ONet", $"[APP] 有 {DataBusProtocol.PhoneAppListKey} 但没解出列表"
                                   + $"（{peer}，{frameLength}B，{via}）："
-                                  + Truncate(text.Replace("\r", " ").Replace("\n", " "), 300));
+                                  + LogSensitive.Text(Truncate(text.Replace("\r", " ").Replace("\n", " "), 300)));
             }
 
             return;
@@ -2977,7 +3067,7 @@ public sealed class OnetChannel : IDisposable
         if (isNoticePayload)
         {
             _log.Warn("ONet", $"[NOTICE] 通知帧没解出条目（{peer}，{frameLength}B，{via}）："
-                              + NoticeJsonHead(text, 400));
+                              + LogSensitive.Text(NoticeJsonHead(text, 400)));
             DumpNoticeRaw(peer, via, frameLength, text, "解析失败");
         }
 
@@ -2985,7 +3075,7 @@ public sealed class OnetChannel : IDisposable
             && Interlocked.Decrement(ref _dbsUplinkDecryptLogsLeft) >= 0)
         {
             _log.Info("ONet", $"[DBS] 上行解密成功（{peer}，{via}）："
-                              + Truncate(text.Replace("\n", " "), 220));
+                              + LogSensitive.Text(Truncate(text.Replace("\n", " "), 220)));
         }
 
         Breadcrumbs.Mark("uplink.out");
@@ -3496,7 +3586,8 @@ public sealed class OnetChannel : IDisposable
 
                     // 手机 → PC 剪贴板：手机把剪贴板发成 DBS 的 clipboard_data（value 是再转义一层的
                     // ClipboardBean）。这里是明文帧的唯一落地点；密文帧走下面 AfUplinkCrypto 解出后的分支。
-                    if (DataBusProtocol.TryExtractClipboardText(text, out var remoteCl)
+                    if (ClipboardSyncEnabled
+                        && DataBusProtocol.TryExtractClipboardText(text, out var remoteCl)
                         && remoteCl.Length > 0)
                     {
                         _log.Info("ONet", $"[CLIP] 收到手机剪贴板（{peer}，{remoteCl.Length} 字）："
@@ -4974,7 +5065,7 @@ public sealed class OnetChannel : IDisposable
 
                 // [DBS-TX] 基线消息必须留痕：pcAbility 的值类型（字符串 vs 数字）曾经整包被手机丢弃，
                 //   日志里看不到发出去的内容就没法判断「到底是没发、还是发了被丢」。
-                _log.Info("DBS", $"[DBS-TX] {topic}：{Truncate(payload, 320)}");
+                _log.Info("DBS", $"[DBS-TX] {topic}：{LogSensitive.Text(Truncate(payload, 320))}");
                 await Task.Delay(30, ct).ConfigureAwait(false);
             }
 
@@ -5535,7 +5626,9 @@ public sealed class OnetChannel : IDisposable
         }
 
         var port = Odmf.Port;
-        var payload = DataBusProtocol.BuildOdmfKeyResponsePayload(serverIp, port, Odmf.BuildAuthInfoJson());
+        // 仅允许收到这条 rsp 的对端连接 7236；同时签发本轮全新的 auth_info（id/公钥/密钥）。
+        var authInfoJson = Odmf.IssueAuthInfo(peer);
+        var payload = DataBusProtocol.BuildOdmfKeyResponsePayload(serverIp, port, authInfoJson);
 
         try
         {
@@ -5563,8 +5656,8 @@ public sealed class OnetChannel : IDisposable
             // 失败时要能逐字段对照抓包，所以只在第 1 次打全文（后续重复没信息量）
             if (af.OdmfKeySends == 1)
             {
-                _log.Info("ONet", $"  odmf_auth_info 原文（{Odmf.BuildAuthInfoJson().Length}B）："
-                                  + LogSensitive.Text(Odmf.BuildAuthInfoJson().Replace("\n", "\\n")));
+                _log.Info("ONet", $"  odmf_auth_info 原文（{authInfoJson.Length}B）："
+                                  + LogSensitive.Text(authInfoJson.Replace("\n", "\\n")));
             }
             return true;
         }
@@ -5716,7 +5809,7 @@ public sealed class OnetChannel : IDisposable
             return;
         }
 
-        _log.Info("ONet", $"[FILE-API] ← {peer} {frameLength}B：{Truncate(text.Replace("\n", " "), 600)}");
+        _log.Info("ONet", $"[FILE-API] ← {peer} {frameLength}B：{LogSensitive.Text(Truncate(text.Replace("\n", " "), 600))}");
         FileApiJsonReceived?.Invoke(peer, text);
     }
 
@@ -5965,7 +6058,7 @@ public sealed class OnetChannel : IDisposable
                 }
             }
 
-            _log.Info("ONet", $"[FILE-API] → {api}（{frame.Length}B）：{Truncate(json, 400)}");
+            _log.Info("ONet", $"[FILE-API] → {api}（{frame.Length}B）：{LogSensitive.Text(Truncate(json, 400))}");
             return true;
         }
         catch (Exception ex)
@@ -6319,9 +6412,11 @@ public sealed class OnetChannel : IDisposable
                 var serverIp = stream.Socket.LocalEndPoint is IPEndPoint localEp
                     ? localEp.Address.ToString()
                     : (_peerIp ?? "0.0.0.0");
+                var castPeer = stream.Socket.RemoteEndPoint?.ToString() ?? _peerIp;
+                var authInfoJson = Odmf.IssueAuthInfo(castPeer);
 
                 var keyPayload = DataBusProtocol.BuildOdmfKeyResponsePayload(
-                    serverIp, Odmf.Port, Odmf.BuildAuthInfoJson(), componentName, notifyKey: string.Empty);
+                    serverIp, Odmf.Port, authInfoJson, componentName, notifyKey: string.Empty);
 
                 await PushCastTopicAsync(stream, af, keyPayload, CancellationToken.None).ConfigureAwait(false);
 
@@ -6329,7 +6424,8 @@ public sealed class OnetChannel : IDisposable
                 af.LastOdmfKeySentUtc = DateTime.UtcNow;
 
                 _log.Info("ONet", $"[APP] 已发 rsp_odmf_key（component_name={componentName}，"
-                                  + $"server_ip={serverIp} port={Odmf.Port}），载荷 {keyPayload.Length}B：{keyPayload}");
+                                  + $"server_ip={serverIp} port={Odmf.Port}），载荷 {keyPayload.Length}B："
+                                  + LogSensitive.Text(keyPayload));
             }
 
             if (start)
@@ -6444,8 +6540,11 @@ public sealed class OnetChannel : IDisposable
                 : (_peerIp ?? "0.0.0.0");
 
             // componentName 传 null ⇒ 不带 component_name ⇒ 整屏投屏（不是应用投屏）。
+            var mirrorPeer = stream.Socket.RemoteEndPoint?.ToString() ?? _peerIp;
+            var authInfoJson = Odmf.IssueAuthInfo(mirrorPeer);
+
             var payload = DataBusProtocol.BuildOdmfKeyResponsePayload(
-                serverIp, Odmf.Port, Odmf.BuildAuthInfoJson());
+                serverIp, Odmf.Port, authInfoJson);
 
             await PushCastTopicAsync(stream, af, payload, CancellationToken.None).ConfigureAwait(false);
             NoteUserCastStart();
@@ -7993,7 +8092,7 @@ public sealed class OnetChannel : IDisposable
             // 别刷屏：DataBus 通道上未识别的明文帧很多，只留前 3 条样本够定位即可。
             if (Interlocked.Increment(ref _unknownPlainLogs) <= 3)
             {
-                _log.Info("ONet", $"忽略非 hello 的明文帧（{frame.Payload.Length}B）：{Truncate(text, 80)}");
+                _log.Info("ONet", $"忽略非 hello 的明文帧（{frame.Payload.Length}B）：{LogSensitive.Text(Truncate(text, 80))}");
             }
 
             return;
@@ -8079,8 +8178,8 @@ public sealed class OnetChannel : IDisposable
     {
         var text = TryReadText(plaintext);
         _log.Info("ONet", text is null
-            ? $"安全帧 dir=0x{direction:X2} 明文 {plaintext.Length}B hex={Hex(plaintext)}"
-            : $"安全帧 dir=0x{direction:X2} 明文 {plaintext.Length}B text=\"{text}\"");
+            ? $"安全帧 dir=0x{direction:X2} 明文 {plaintext.Length}B hex={LogSensitive.Hex(plaintext)}"
+            : $"安全帧 dir=0x{direction:X2} 明文 {plaintext.Length}B text=\"{LogSensitive.Text(text)}\"");
 
         if (OnetCodec.TryParseScpSyncSecure(plaintext, out var sync))
         {
@@ -8282,7 +8381,7 @@ public sealed class OnetChannel : IDisposable
             return;
         }
 
-        _log.Info("ONet", $"未处理的通道文本：{Truncate(text, 200)}");
+        _log.Info("ONet", $"未处理的通道文本：{LogSensitive.Text(Truncate(text, 200))}");
     }
 
     /// <summary>加密并发送一帧通道数据（body = 密文‖16B tag）。</summary>
@@ -8298,7 +8397,7 @@ public sealed class OnetChannel : IDisposable
         var preview = Encoding.ASCII.GetString(plaintext, 0, Math.Min(plaintext.Length, 32));
         var isText = plaintext.Length > 0 && plaintext.Length <= 32 && preview.All(c => c is >= ' ' and <= '~');
         _log.Info("ONet", $"发 安全帧 dir=0x{direction:X2} 明文 {plaintext.Length}B"
-                          + (isText ? $" text=\"{preview}\"" : $" hex={Convert.ToHexString(plaintext.AsSpan(0, Math.Min(plaintext.Length, 24))).ToLowerInvariant()}"));
+                          + (isText ? $" text=\"{LogSensitive.Text(preview)}\"" : $" hex={LogSensitive.Hex(plaintext)}"));
         await SendFrameAsync(stream, direction, 0, body, ct).ConfigureAwait(false);
     }
 
@@ -8831,12 +8930,12 @@ public sealed class OnetChannel : IDisposable
 
         if (!string.IsNullOrEmpty(text))
         {
-            _log.Info("ONet", "  " + Truncate(text, 600));
+            _log.Info("ONet", "  " + LogSensitive.Text(Truncate(text, 600)));
         }
         else if (cmd is not (OnetCodec.CmdDeviceInfo or OnetCodec.CmdVersion or OnetCodec.CmdNegotiate or OnetCodec.CmdSetIv))
         {
             // 未知 cmd（例如高版本手机的 cmd=3 SCP 协商）：把原始字节打出来，便于离线解析
-            _log.Info("ONet", "  hex=" + Convert.ToHexString(data).ToLowerInvariant());
+            _log.Info("ONet", "  hex=" + LogSensitive.Hex(data));
         }
 
         FrameReceived?.Invoke(this, new OnetFrameEventArgs(peer, frame.Direction, cmd, data));

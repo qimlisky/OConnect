@@ -15,7 +15,7 @@ public sealed class PreviewSource
 {
     public string Name { get; init; } = string.Empty;
 
-    public byte[]? Bytes { get; init; }
+    public byte[]? Bytes { get; set; }
 
     public string? Path { get; init; }
 
@@ -32,7 +32,7 @@ public sealed class PreviewSource
 /// <summary>
 /// 图片预览：默认整张适应窗口（不裁剪），滚轮定点缩放、拖动平移、双击 100%/适应、
 /// R 旋转、左右键/两侧按钮切换上一张下一张（看图软件惯例）。
-/// 远程 ≤10MB 走内存不落盘；关窗断引用 + 回收。
+/// 远程 ≤20MB 的图片走内存不落盘；关闭窗口时断开引用并回收。
 ///
 /// <para>不裁剪的结构保证：Image 的**布局尺寸** = 像素 × 适应倍率（适应时子元素恒≤视口，
 /// 居中天然成立），缩放/旋转/平移全走 RenderTransform。不再让超大布局子元素靠负偏移居中——
@@ -41,11 +41,11 @@ public sealed class PreviewSource
 public partial class PreviewWindow : Window
 {
     /// <summary>
-    /// 解码像素上限：32MP（Bgra32 约 128MB 封顶）。手机 12MP / 4K 不受影响；
-    /// 上百 MP 全景接片限幅解码，避免一张图吃几百 MB。WIC 在解码期限幅（不全量解再缩）；
-    /// HEIC 的 libheif 只能全量解，解完立刻 TransformedBitmap 缩到限幅。
+    /// 解码像素上限：16MP（Bgra32 约 64MB 封顶）。手机 12MP / 4K 不受影响；
+    /// 更高像素照片在解码期按比例缩小，避免一张图吃上百 MB。WIC 在解码期限幅（不全量解再缩）；
+    /// HEIC 的 libheif 只能全量解，解完在后台直接降采样成小缓冲再交给 WPF。
     /// </summary>
-    private const long MaxDecodePixels = 32_000_000;
+    private const long MaxDecodePixels = 16_000_000;
 
     private const double MinScale = 0.02;
     private const double MaxScale = 40;
@@ -90,8 +90,13 @@ public partial class PreviewWindow : Window
         Closed += (_, _) =>
         {
             // 关窗强制释放：位图、下载字节、回调全断引用，媒体管线停掉清空，
-            // 再延迟一次紧凑 GC + 工作集修剪（不和关窗动画抢时间）。
+            // 再做深度 GC + LOH 压缩（不能只修剪工作集把还活着的页面压到页面文件）。
             _loadGeneration++;
+            if (_source is not null)
+            {
+                _source.Bytes = null;
+            }
+
             PreviewImage.Source = null;
             PreviewImage.RenderTransform = null;
             _source = null!;
@@ -99,15 +104,31 @@ public partial class PreviewWindow : Window
             Player.Stop();
             Player.Source = null;
             Player.Close();
-            MemoryTrim.Schedule();
+
+            // 如果用户马上又开了另一张预览或正在投屏，先不深度 GC，避免打断正在进行的操作；
+            // 这个委托不捕获窗口自身，等那个窗口关闭时自己会再次安排。
+            RequestDeepReleaseIfIdle();
         };
     }
+
+    /// <summary>没有其它预览/投屏在占用时，安排一次真正的深度内存回收。</summary>
+    private static void RequestDeepReleaseIfIdle()
+        => MemoryTrim.ScheduleDeepRelease(
+            () => !MemoryTrim.HasVisibleWindow<PreviewWindow>()
+                  && !MemoryTrim.HasVisibleWindow<CastWindow>(),
+            delayMs: 1000);
 
     /// <summary>本地文件预览（下载完成后打开等场景），无左右切换。</summary>
     public static void Show(string path)
     {
         if (!File.Exists(path))
         {
+            return;
+        }
+
+        if (!MediaContentGuard.ValidateLocalMedia(path, out _, out _))
+        {
+            MessageBox.Show("预览失败，请下载查看", "预览", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -153,6 +174,26 @@ public partial class PreviewWindow : Window
         InfoText.Text = "正在加载预览…";
         try
         {
+            // 先验证内容与扩展名一致且不是伪装的可执行文件；本地文件还限制 ≤20MB。
+            if (source.Path is not null)
+            {
+                if (!MediaContentGuard.ValidateLocalMedia(source.Path, out _, out _))
+                {
+                    InfoText.Text = "预览失败，请下载查看";
+                    return;
+                }
+            }
+            else if (source.Bytes is not null)
+            {
+                if (source.Bytes.LongLength > MediaContentGuard.MaxOpenBytes
+                    || !MediaContentGuard.TryValidateBytes(source.Bytes, source.Name, out _, out _))
+                {
+                    source.Bytes = null;
+                    InfoText.Text = "预览失败，请下载查看";
+                    return;
+                }
+            }
+
             // HEIC / HEIF / AVIF 走 Core 自带 libheif：WIC 解不了这类格式。
             if (HeifDecoder.Handles(ext))
             {
@@ -162,13 +203,15 @@ public partial class PreviewWindow : Window
 
             if (ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".bmp" or ".webp" or ".tif" or ".tiff")
             {
-                var (bitmap, capped, error) = await Task.Run(() =>
+                var sourcePath = source.Path;
+                var sourceBytes = source.Bytes;
+                var (bitmap, capped, _) = await Task.Run(() =>
                 {
                     try
                     {
-                        using Stream stream = source.Path is not null
-                            ? File.OpenRead(source.Path)
-                            : new MemoryStream(source.Bytes!, writable: false);
+                        using Stream stream = sourcePath is not null
+                            ? File.OpenRead(sourcePath)
+                            : new MemoryStream(sourceBytes!, writable: false);
                         var bmp = DecodeWic(stream, out var wasCapped);
                         return (bmp, wasCapped, (string?)null);
                     }
@@ -178,14 +221,20 @@ public partial class PreviewWindow : Window
                     }
                 });
 
+                // 解码完成后原始压缩字节立刻断引用，不等关窗；失败/已取消也释放。
+                source.Bytes = null;
+                sourceBytes = null;
+
                 if (generation != _loadGeneration)
                 {
+                    // 解码期间用户已关窗：这次分配在深度回收之后才结束，补安排一次。
+                    RequestDeepReleaseIfIdle();
                     return;
                 }
 
                 if (bitmap is null)
                 {
-                    InfoText.Text = "预览失败：" + error;
+                    InfoText.Text = "预览失败，请下载查看";
                     return;
                 }
 
@@ -193,29 +242,28 @@ public partial class PreviewWindow : Window
                 return;
             }
 
-            if (source.Path is not null && ext is ".mp4" or ".mkv" or ".mov" or ".webm" or ".avi" or ".m4v")
+            if (source.Path is not null && MediaContentGuard.IsVideoExtension(source.Name))
             {
                 PreviewImage.Source = null;
                 PreviewImage.Visibility = Visibility.Collapsed;
                 Player.Visibility = Visibility.Visible;
                 Player.Source = new Uri(source.Path);
                 Player.Play();
-                InfoText.Text = "视频预览（WPF MediaElement，编码不支持时请用默认程序打开）";
+                InfoText.Text = "视频预览（WPF MediaElement）";
                 return;
             }
 
-            InfoText.Text = "这个类型不能内嵌预览。";
-            if (source.Path is not null)
-            {
-                Process.Start(new ProcessStartInfo(source.Path) { UseShellExecute = true });
-                Close();
-            }
+            InfoText.Text = "这个类型不能内嵌预览，请下载查看。";
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             if (generation == _loadGeneration)
             {
-                InfoText.Text = "预览失败：" + ex.Message;
+                InfoText.Text = "预览失败，请下载查看";
+            }
+            else
+            {
+                RequestDeepReleaseIfIdle();
             }
         }
     }
@@ -256,31 +304,55 @@ public partial class PreviewWindow : Window
         return bitmap;
     }
 
-    /// <summary>HEIC：整文件字节 → libheif RGB24 → BitmapSource；解码丢后台线程。</summary>
+    /// <summary>HEIC：整文件字节 → libheif RGB24 →（超限时后台降采样）→ BitmapSource。</summary>
     private async Task LoadHeifAsync(PreviewSource source, int generation)
     {
         if (!HeifDecoder.IsAvailable)
         {
-            InfoText.Text = "这台机器加载不了 libheif：" + HeifDecoder.ProbeNote;
+            source.Bytes = null;
+            InfoText.Text = "预览失败，请下载查看";
             return;
         }
 
         InfoText.Text = "正在解码 HEIC…";
-        var (decoded, error) = await Task.Run(() =>
+        var heifPath = source.Path;
+        var heifBytes = source.Bytes;
+        var (decoded, capped, _) = await Task.Run(() =>
         {
-            var data = source.Bytes ?? File.ReadAllBytes(source.Path!);
+            var data = heifBytes ?? File.ReadAllBytes(heifPath!);
             var image = HeifDecoder.Decode(data, out var message);
-            return (image, message);
+            if (image is null)
+            {
+                return (image, false, message);
+            }
+
+            var isCapped = (long)image.Width * image.Height > MaxDecodePixels;
+            if (isCapped)
+            {
+                var k = Math.Sqrt(MaxDecodePixels / ((double)image.Width * image.Height));
+                var tw = Math.Max(1, (int)(image.Width * k));
+                var th = Math.Max(1, (int)(image.Height * k));
+                image = DownscaleRgb24(image, tw, th);
+            }
+
+            return (image, isCapped, message);
         });
+
+        // 解码/降采样后原始压缩字节和全尺寸 RGB 都不再需要，立即断开引用；
+        // 全尺寸位图也不创建，避免「全尺寸 BitmapSource + TransformedBitmap」双份峰值。
+        source.Bytes = null;
+        heifBytes = null;
 
         if (generation != _loadGeneration)
         {
+            // 解码期间用户已关窗：这次分配在深度回收之后才结束，补安排一次。
+            RequestDeepReleaseIfIdle();
             return;
         }
 
         if (decoded is not { } picture)
         {
-            InfoText.Text = "HEIC 解码失败：" + error;
+            InfoText.Text = "预览失败，请下载查看";
             return;
         }
 
@@ -288,16 +360,96 @@ public partial class PreviewWindow : Window
             picture.Width, picture.Height, 96, 96, PixelFormats.Rgb24, null, picture.Rgb, picture.Stride);
         bitmap.Freeze();
 
-        var capped = (long)picture.Width * picture.Height > MaxDecodePixels;
-        if (capped)
+        PresentBitmap(bitmap, source.Size, capped, $"HEIC 解码（libheif {HeifDecoder.Version}）");
+    }
+
+    /// <summary>
+    /// 把 libheif 解出的 RGB24 双线性降采样到目标尺寸；只给超过 MaxDecodePixels 的 HEIC/AVIF 用，
+    /// 避免先把全尺寸位图塞进 WPF 再生成一份缩放图。全程在后台线程执行。
+    /// </summary>
+    private static DecodedImage DownscaleRgb24(DecodedImage src, int targetWidth, int targetHeight)
+    {
+        var srcW = src.Width;
+        var srcH = src.Height;
+        var srcStride = src.Stride;
+        var srcRgb = src.Rgb;
+        var dstStride = targetWidth * 3;
+        var dst = new byte[dstStride * targetHeight];
+
+        var x0 = new int[targetWidth];
+        var x1 = new int[targetWidth];
+        var xf = new float[targetWidth];
+        for (var x = 0; x < targetWidth; x++)
         {
-            var k = Math.Sqrt(MaxDecodePixels / ((double)picture.Width * picture.Height));
-            var scaled = new TransformedBitmap(bitmap, new ScaleTransform(k, k));
-            scaled.Freeze();
-            bitmap = scaled;
+            var sx = ((x + 0.5) * srcW / targetWidth) - 0.5;
+            if (sx <= 0)
+            {
+                x0[x] = 0;
+                x1[x] = 0;
+                xf[x] = 0;
+            }
+            else if (sx >= srcW - 1)
+            {
+                x0[x] = srcW - 1;
+                x1[x] = srcW - 1;
+                xf[x] = 0;
+            }
+            else
+            {
+                x0[x] = (int)sx;
+                x1[x] = x0[x] + 1;
+                xf[x] = (float)(sx - x0[x]);
+            }
         }
 
-        PresentBitmap(bitmap, source.Size, capped, $"HEIC 解码（libheif {HeifDecoder.Version}）");
+        for (var y = 0; y < targetHeight; y++)
+        {
+            var sy = ((y + 0.5) * srcH / targetHeight) - 0.5;
+            int y0;
+            int y1;
+            float fy;
+            if (sy <= 0)
+            {
+                y0 = 0;
+                y1 = 0;
+                fy = 0;
+            }
+            else if (sy >= srcH - 1)
+            {
+                y0 = srcH - 1;
+                y1 = srcH - 1;
+                fy = 0;
+            }
+            else
+            {
+                y0 = (int)sy;
+                y1 = y0 + 1;
+                fy = (float)(sy - y0);
+            }
+
+            var row0 = y0 * srcStride;
+            var row1 = y1 * srcStride;
+            var dstRow = y * dstStride;
+            for (var x = 0; x < targetWidth; x++)
+            {
+                var left = x0[x] * 3;
+                var right = x1[x] * 3;
+                var fx = xf[x];
+                var i00 = row0 + left;
+                var i01 = row0 + right;
+                var i10 = row1 + left;
+                var i11 = row1 + right;
+                var d = dstRow + x * 3;
+                for (var c = 0; c < 3; c++)
+                {
+                    var top = srcRgb[i00 + c] * (1 - fx) + srcRgb[i01 + c] * fx;
+                    var bottom = srcRgb[i10 + c] * (1 - fx) + srcRgb[i11 + c] * fx;
+                    dst[d + c] = (byte)Math.Clamp((int)(top * (1 - fy) + bottom * fy + 0.5f), 0, 255);
+                }
+            }
+        }
+
+        return new DecodedImage(targetWidth, targetHeight, dstStride, dst);
     }
 
     /// <summary>位图上屏：布局尺寸 = 像素 × 适应倍率，重置为适应窗口，拼信息条。</summary>
@@ -322,6 +474,11 @@ public partial class PreviewWindow : Window
         _translate.X = 0;
         _translate.Y = 0;
         ApplyTransform();
+    }
+
+    private void OnPlayerFailed(object? sender, ExceptionRoutedEventArgs e)
+    {
+        InfoText.Text = "预览失败，请下载查看";
     }
 
     // ── 视口变换 ──────────────────────────────────────────────────────────
@@ -483,6 +640,11 @@ public partial class PreviewWindow : Window
             Player.Stop();
             Player.Source = null;
             Player.Visibility = Visibility.Collapsed;
+            if (_source is not null)
+            {
+                _source.Bytes = null;
+            }
+
             _source = next;
             ApplySourceChrome();
             Load();
@@ -652,23 +814,6 @@ public partial class PreviewWindow : Window
 
         SaveButton.IsEnabled = false;
         _source.Save();
-    }
-
-    private void OnOpenExternal(object sender, RoutedEventArgs e)
-    {
-        if (_source.Path is null)
-        {
-            return;
-        }
-
-        try
-        {
-            Process.Start(new ProcessStartInfo(_source.Path) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            InfoText.Text = "打开失败：" + ex.Message;
-        }
     }
 
     private void OnReveal(object sender, RoutedEventArgs e)

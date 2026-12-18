@@ -464,10 +464,10 @@
                 <Border x:Name="SectionClipboard" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="剪贴板与声音" Style="{StaticResource SectionTitle}" />
-                        <CheckBox Content="电脑 → 手机 剪贴板同步" Style="{StaticResource Toggle}"
+                        <CheckBox Content="电脑 ↔ 手机 剪贴板同步" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding EnableClipboardSync, Mode=TwoWay}" Margin="0,0,0,6" />
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,12"
-                                   Text="开启后，在电脑上复制的内容会同步到已连接手机的剪贴板；关掉即停止推送。" />
+                                   Text="默认关闭。开启后，电脑与手机会双向同步剪贴板文本；关闭后双向都停止（单条上限 64K 字符）。" />
 
                         <Grid>
                             <Grid.ColumnDefinitions>

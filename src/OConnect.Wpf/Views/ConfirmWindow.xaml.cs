@@ -13,16 +13,27 @@ namespace OConnect.Wpf.Views;
 public partial class ConfirmWindow : Window
 {
     private bool _result;
+    private readonly bool _enterConfirms;
 
     private ConfirmWindow(
-        string title, string message, string okText, string cancelText, string glyph, Window? owner)
+        string title, string message, string okText, string? cancelText, string glyph, Window? owner, bool safeDefault)
     {
         InitializeComponent();
+        _enterConfirms = string.IsNullOrEmpty(cancelText) || !safeDefault;
 
         TitleText.Text = title;
         MessageText.Text = message;
         OkButton.Content = okText;
-        CancelButton.Content = cancelText;
+        if (string.IsNullOrEmpty(cancelText))
+        {
+            CancelButton.Visibility = Visibility.Collapsed;
+            OkButton.Margin = new Thickness(0);
+        }
+        else
+        {
+            CancelButton.Content = cancelText;
+        }
+
         if (!string.IsNullOrWhiteSpace(glyph))
         {
             GlyphText.Text = glyph;
@@ -50,8 +61,11 @@ public partial class ConfirmWindow : Window
             else if (e.Key == Key.Enter)
             {
                 e.Handled = true;
-                _result = true;
-                Close();
+                if (_enterConfirms)
+                {
+                    _result = true;
+                    Close();
+                }
             }
         };
 
@@ -60,7 +74,18 @@ public partial class ConfirmWindow : Window
             try
             {
                 Activate();
-                OkButton.Focus();
+                if (CancelButton.Visibility == Visibility.Collapsed)
+                {
+                    OkButton.Focus();
+                }
+                else if (safeDefault)
+                {
+                    CancelButton.Focus();
+                }
+                else
+                {
+                    OkButton.Focus();
+                }
             }
             catch
             {
@@ -70,22 +95,41 @@ public partial class ConfirmWindow : Window
     }
 
     /// <summary>弹出确认框并等结果。非 UI 线程调用返回 false（宁可不动，也不要静默继续）。</summary>
+    /// <param name="safeDefault">危险操作传 true：默认焦点放到「取消」，回车不再直接确认，必须明确点击确定按钮。</param>
     public static bool Ask(
         string title,
         string message,
         string okText = "确定",
         string cancelText = "取消",
         string glyph = "\uE946",
-        Window? owner = null)
+        Window? owner = null,
+        bool safeDefault = false)
     {
         if (Application.Current is not { } app || !app.Dispatcher.CheckAccess())
         {
             return false;
         }
 
-        var window = new ConfirmWindow(title, message, okText, cancelText, glyph, owner);
+        var window = new ConfirmWindow(title, message, okText, cancelText, glyph, owner, safeDefault);
         window.ShowDialog();
         return window._result;
+    }
+
+    /// <summary>单按钮提示框（只有「知道了」）：和确认框同一套圆角样式。必须在 UI 线程调用。</summary>
+    public static void Info(
+        string title,
+        string message,
+        string okText = "知道了",
+        string glyph = "\uE946",
+        Window? owner = null)
+    {
+        if (Application.Current is not { } app || !app.Dispatcher.CheckAccess())
+        {
+            return;
+        }
+
+        var window = new ConfirmWindow(title, message, okText, null, glyph, owner, safeDefault: false);
+        window.ShowDialog();
     }
 
     private void OnOk(object sender, RoutedEventArgs e)

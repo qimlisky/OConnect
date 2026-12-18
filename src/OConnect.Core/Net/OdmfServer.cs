@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -53,6 +55,18 @@ public sealed class OdmfServer : IDisposable
     /// 超过即判定帧头错位，直接打现场而不是继续等（见 <c>DrainFramesAsync</c> 的注释）。
     /// </summary>
     private const int MaxFrameLength = 16 * 1024;
+
+    /// <summary>7236 同时在线的连接上限（正常一轮投屏手机只会开 2~4 条，给足余量）。</summary>
+    private const int MaxOpenConnections = 32;
+
+    /// <summary>
+    /// rsp_odmf_key 发出后允许该来源连接 7236 的宽限时间；覆盖手机缓存 auth_info 约 336 秒后才拨 7236 的场景，
+    /// 活跃 DataBus 会话期间还会额外放行当前对端 IP。
+    /// </summary>
+    private static readonly TimeSpan AuthorizedPeerTtl = TimeSpan.FromMinutes(10);
+
+    /// <summary>未认证握手阶段的超时（正常实测手机 340ms 内连上并完成认证）。</summary>
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(15);
 
     private readonly LogService _log;
     private readonly int _port;
@@ -528,32 +542,26 @@ public sealed class OdmfServer : IDisposable
     private readonly int _castFps;
 
     /// <summary>
-    /// 我方 ODMF 密钥对（P-256）。**必须与 <c>rsp_odmf_key</c> 里给手机的公钥是同一把**：
-    /// 手机拿它加密 <c>encrypt_cipher</c> 发回来，我们得用对应私钥解。
-    /// 进程内稳定（不每条连接重生成），否则先发出的 rsp 会和后到的连接对不上。
+    /// 每一轮 <c>rsp_odmf_key</c> 签发独立 AuthContext（新的 P-256 密钥、8 位 id、timestamp、AuthSuccess key）。
+    /// 7236 握手会按最近签发顺序逐个尝试匹配，解决进程级固定密钥/ID 被截获后跨轮复用的问题。
+    /// 旧上下文在宽限时间内保留，兼容同一轮手机并发 2–4 条连接以及手机缓存 336s 后再拨 7236。
     /// </summary>
-    private readonly ECDiffieHellman _key = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+    private const int MaxAuthContexts = 8;
 
-    /// <summary><c>odmf_auth_info.id</c> 的明文形式：8 位十进制。</summary>
-    private readonly string _authIdDigits;
+    private static readonly TimeSpan AuthContextGrace = TimeSpan.FromMinutes(10);
 
-    /// <summary><c>odmf_auth_info.id</c> 在 JSON 里的形式：<c>base64(8 位十进制)</c>，与官方抓包一致。</summary>
-    private readonly string _authIdBase64;
+    private readonly object _authContextLock = new();
 
-    /// <summary>
-    /// <c>odmf_auth_info.timestamp</c>：官方是 5 位十进制（`"28703"`）。
-    /// 而 <c>AuthSuccess.timestamp</c> 是 13 位毫秒（`"1711527614232"`），两者不是一回事，别混用。
-    /// </summary>
-    private readonly string _authTimestamp;
+    /// <summary>按签发顺序保存（末尾最新）。</summary>
+    private readonly List<AuthContext> _authContexts = new();
 
-    /// <summary>
-    /// <c>AuthSuccess</c> 明文里的 <c>key</c> = <c>base64(OdmfKey 32 原始字节)</c> => **44 个字符**。
-    /// 依据：官方 <c>odmf.dll</c> 的 <c>AuthUtil::GetOdmfKey</c>（auth_util.cc:1611，读对象 +32 的 32B）
-    /// -> base64 -> 塞进明文 JSON（见 <c>docs/反编译报告-ODMF-AuthSuccess-2026-10-31.md</c> §2.2）。
-    /// 手机拿它当后续 transport 的素材，**不是我方 ECDH 私钥**，进程内稳定即可。
-    /// [!] 旧版是「16 随机字节 -> 32 位 hex（32 字符）」，长度对但编码错，已废弃。
-    /// </summary>
-    private readonly string _authSuccessKey;
+    /// <summary>收到 rsp_odmf_key 的对端 IP → 最近一次授权时间（UTC Ticks）。</summary>
+    private readonly ConcurrentDictionary<string, long> _authorizedPeerIps = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>返回当前活跃 DataBus 对端 IP 的回调（无活跃会话时返回 null）。</summary>
+    public Func<string?>? ActivePeerIpProvider { get; set; }
+
+    private long _lastRejectedLogTicks;
 
     /// <summary>
     /// <c>PairSuccess.remote_transportbus_id</c> 的**基数**：官方是 16 位十进制。
@@ -572,20 +580,6 @@ public sealed class OdmfServer : IDisposable
     {
         _log = log;
         _port = port;
-
-        var rnd = new byte[4];
-        RandomNumberGenerator.Fill(rnd);
-        var id = (BitConverter.ToUInt32(rnd, 0) % 90_000_000u) + 10_000_000u;   // 8 位
-        _authIdDigits = id.ToString();
-        _authIdBase64 = Convert.ToBase64String(Encoding.ASCII.GetBytes(_authIdDigits));
-
-        _authTimestamp = RandomNumberGenerator.GetInt32(10_000, 100_000).ToString();   // 5 位
-
-        // OdmfKey = 32 原始字节 -> base64 => 44 字符（官方 GetOdmfKey 读对象 +32 的 32B 后 base64）。
-        // [!] 不是 hex！hex 只有 32 字符，长度一样但手机 base64 解不出 32B => 校验失败直接断连。
-        var odmfKey = new byte[32];
-        RandomNumberGenerator.Fill(odmfKey);
-        _authSuccessKey = Convert.ToBase64String(odmfKey);
 
         // 16 位十进制，与官方 `remote_transportbus_id`（"2717933638326210"）宽度一致
         var busBytes = new byte[8];
@@ -775,7 +769,7 @@ public sealed class OdmfServer : IDisposable
         get
         {
             var session = Volatile.Read(ref _mediaSession);
-            return session is null ? null : PeerAddress(session.Peer);
+            return session is null ? null : ExtractPeerIp(session.Peer);
         }
     }
 
@@ -813,22 +807,29 @@ public sealed class OdmfServer : IDisposable
     }
 
     /// <summary>
-    /// 我方在 ODMF 里用的 P-256 公钥（SPKI base64，标准 <c>MFkw…</c> 头）。
-    /// DER 前缀手工拼而不是调 <c>ExportSubjectPublicKeyInfo</c>：形态固定（26B 头 + <c>04||X||Y</c>），
-    /// 与抓包里 <c>MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…</c> 逐字节同构，也不依赖具体重载。
+    /// 最近一次签发给手机的 P-256 公钥（SPKI base64）；无上下文时返回空串。
+    /// 仅用于日志/诊断，发送 <c>rsp_odmf_key</c> 必须通过 <see cref="IssueAuthInfo"/> 获取同一份快照。
     /// </summary>
     public string PublicKeyBase64
     {
         get
         {
-            var p = _key.ExportParameters(false);
-            var der = new byte[SpkiPrefix.Length + 65];
-            SpkiPrefix.CopyTo(der, 0);
-            der[SpkiPrefix.Length] = 0x04;                                  // 未压缩点
-            p.Q.X!.CopyTo(der, SpkiPrefix.Length + 1);
-            p.Q.Y!.CopyTo(der, SpkiPrefix.Length + 33);
-            return Convert.ToBase64String(der);
+            lock (_authContextLock)
+            {
+                return _authContexts.Count > 0 ? _authContexts[^1].PublicKeyBase64 : string.Empty;
+            }
         }
+    }
+
+    private static string ExportPublicKey(ECDiffieHellman key)
+    {
+        var p = key.ExportParameters(false);
+        var der = new byte[SpkiPrefix.Length + 65];
+        SpkiPrefix.CopyTo(der, 0);
+        der[SpkiPrefix.Length] = 0x04;                                  // 未压缩点
+        p.Q.X!.CopyTo(der, SpkiPrefix.Length + 1);
+        p.Q.Y!.CopyTo(der, SpkiPrefix.Length + 33);
+        return Convert.ToBase64String(der);
     }
 
     /// <summary>P-256 SPKI 的固定 DER 头：<c>30 59 30 13 06 07 2A8648CE3D0201 06 08 2A8648CE3D030107 03 42 00</c>。</summary>
@@ -840,17 +841,126 @@ public sealed class OdmfServer : IDisposable
     };
 
     /// <summary>
-    /// <c>rsp_odmf_key.odmf_auth_info</c> 的原文：多行 JSON，**缩进 3 空格、冒号两侧带空格**，
-    /// 末尾带换行（Gson pretty-print 的形态，逐字节照抄抓包 #6812）。
+    /// 为一次 <c>rsp_odmf_key</c> 签发独立的 <c>odmf_auth_info</c> 并登记对端 IP 授权。
+    /// 每次调用都会生成新的 P-256 密钥、id、timestamp 和 AuthSuccess key；返回的多行 JSON
+    /// 与旧版逐字节同形（3 空格缩进、冒号两侧空格、末尾换行）。
     /// </summary>
-    public string BuildAuthInfoJson()
+    public string IssueAuthInfo(string? peer)
     {
-        return "{\n"
-             + "   \"auth_version\" : 1,\n"
-             + "   \"id\" : \"" + _authIdBase64 + "\",\n"
-             + "   \"public_key\" : \"" + PublicKeyBase64 + "\",\n"
-             + "   \"timestamp\" : \"" + _authTimestamp + "\"\n"
-             + "}\n";
+        AuthorizePeer(peer);
+        var ctx = new AuthContext();
+        List<AuthContext> toDispose = new();
+        int remaining;
+        lock (_authContextLock)
+        {
+            _authContexts.Add(ctx);
+            var now = DateTime.UtcNow.Ticks;
+            var graceTicks = AuthContextGrace.Ticks;
+            for (var i = _authContexts.Count - 2; i >= 0; i--)
+            {
+                if (now - _authContexts[i].IssuedUtcTicks > graceTicks)
+                {
+                    toDispose.Add(_authContexts[i]);
+                    _authContexts.RemoveAt(i);
+                }
+            }
+
+            while (_authContexts.Count > MaxAuthContexts)
+            {
+                toDispose.Add(_authContexts[0]);
+                _authContexts.RemoveAt(0);
+            }
+
+            remaining = _authContexts.Count;
+        }
+
+        foreach (var old in toDispose)
+        {
+            old.Dispose();
+        }
+
+        _log.Info("ODMF", $"已签发新一轮 odmf_auth_info（id/公钥/密钥均轮换，保留上下文 {remaining} 个）");
+        return ctx.ToJson();
+    }
+
+    private List<AuthContext> SnapshotAuthContexts()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var graceTicks = AuthContextGrace.Ticks;
+        lock (_authContextLock)
+        {
+            var list = new List<AuthContext>(_authContexts.Count);
+            for (var i = _authContexts.Count - 1; i >= 0; i--)
+            {
+                // 最新一份始终保持可用（兼容长时间投屏中途重连）；旧上下文只在宽限窗口内参与匹配。
+                if (i == _authContexts.Count - 1 || now - _authContexts[i].IssuedUtcTicks <= graceTicks)
+                {
+                    list.Add(_authContexts[i]);
+                }
+            }
+
+            return list;
+        }
+    }
+
+    /// <summary>
+    /// 登记一个允许连接 7236 的手机 IP：只有收到过 rsp_odmf_key 的对端才应拨 7236。
+    /// 兼容两次 rsp 之间的时间差，但过期后仍需重新授权或处于活跃 DataBus 会话。
+    /// </summary>
+    public void AuthorizePeer(string? peer)
+    {
+        var ip = Infrastructure.PeerAddress.Normalize(peer);
+        if (!Infrastructure.PeerAddress.LooksLikeIp(ip))
+        {
+            return;
+        }
+
+        _authorizedPeerIps[ip] = DateTime.UtcNow.Ticks;
+        _log.Info("ODMF", $"已登记 7236 允许来源：{LogSensitive.Text(ip)}（rsp_odmf_key 对端）");
+    }
+
+    private bool IsPeerAuthorized(string? remoteIp)
+    {
+        var ip = Infrastructure.PeerAddress.Normalize(remoteIp);
+        if (!Infrastructure.PeerAddress.LooksLikeIp(ip))
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow.Ticks;
+        if (_authorizedPeerIps.TryGetValue(ip, out var issuedTicks)
+            && now - issuedTicks <= AuthorizedPeerTtl.Ticks)
+        {
+            return true;
+        }
+
+        try
+        {
+            var activePeer = ActivePeerIpProvider?.Invoke();
+            if (Infrastructure.PeerAddress.Same(activePeer, ip))
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            // 查询活跃会话失败时按未授权处理
+        }
+
+        return false;
+    }
+
+    private void LogRejectedClient(string reason, string peer)
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var last = Interlocked.Read(ref _lastRejectedLogTicks);
+        if (now - last < TimeSpan.FromSeconds(30).Ticks
+            || Interlocked.CompareExchange(ref _lastRejectedLogTicks, now, last) != last)
+        {
+            return;
+        }
+
+        _log.Warn("ODMF", $"拒绝 7236 连接（{reason}）：{LogSensitive.Text(peer)}");
     }
 
     public void Start()
@@ -865,8 +975,8 @@ public sealed class OdmfServer : IDisposable
         listener.Start();
         _listener = listener;
 
-        _log.Info("ODMF", $"ODMF 信令服务已监听 0.0.0.0:{_port}（odmf id={_authIdDigits}, "
-                          + $"auth_info.timestamp={_authTimestamp}, bus={_transportBusIdBase}（每条连接连号 +1））");
+        _log.Info("ODMF", $"ODMF 信令服务已监听 0.0.0.0:{_port}（auth_info 每轮 rsp_odmf_key 独立签发：id/公钥/密钥均不落日志；"
+                          + $"bus={_transportBusIdBase}（每条连接连号 +1））");
         _log.Info("ODMF", $"投屏失败预算 {_castBudget.TotalSeconds:0}s"
                           + "（超时仍没换来 answer 就宣告失败并通知手机退出投屏；"
                           + "可用 OCONNECT_CAST_BUDGET_SEC 调整）");
@@ -935,10 +1045,100 @@ public sealed class OdmfServer : IDisposable
         }
     }
 
+    /// <summary>
+    /// 一轮 rsp_odmf_key 对应的认证材料。每个实例持有自己的 P-256 私钥和 8 位 id / 5 位 timestamp /
+    /// AuthSuccess key，旧的上下文在宽限期内仍可用于匹配手机后续连接。
+    /// </summary>
+    private sealed class AuthContext : IDisposable
+    {
+        private readonly object _keyLock = new();
+        private ECDiffieHellman? _key;
+
+        public string IdDigits { get; }
+
+        public string IdBase64 { get; }
+
+        public string PublicKeyBase64 { get; }
+
+        public string Timestamp { get; }
+
+        /// <summary><c>AuthSuccess</c> 明文里的 <c>key</c>：base64(32 原始字节) = 44 字符。</summary>
+        public string SuccessKey { get; }
+
+        public long IssuedUtcTicks { get; }
+
+        public AuthContext()
+        {
+            var key = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+            _key = key;
+
+            var rnd = new byte[4];
+            RandomNumberGenerator.Fill(rnd);
+            var id = (BitConverter.ToUInt32(rnd, 0) % 90_000_000u) + 10_000_000u;   // 8 位
+            IdDigits = id.ToString(CultureInfo.InvariantCulture);
+            IdBase64 = Convert.ToBase64String(Encoding.ASCII.GetBytes(IdDigits));
+
+            Timestamp = RandomNumberGenerator.GetInt32(10_000, 100_000).ToString(CultureInfo.InvariantCulture); // 5 位
+
+            // OdmfKey = 32 原始字节 -> base64 => 44 字符（官方 GetOdmfKey 读对象 +32 的 32B 后 base64）。
+            // [!] 不是 hex！hex 只有 32 字符，长度一样但手机 base64 解不出 32B => 校验失败直接断连。
+            var odmfKey = new byte[32];
+            RandomNumberGenerator.Fill(odmfKey);
+            SuccessKey = Convert.ToBase64String(odmfKey);
+
+            PublicKeyBase64 = ExportPublicKey(key);
+            IssuedUtcTicks = DateTime.UtcNow.Ticks;
+        }
+
+        public bool TryDeriveRaw(ECDiffieHellmanPublicKey phonePublicKey, out byte[] raw)
+        {
+            raw = Array.Empty<byte>();
+            lock (_keyLock)
+            {
+                if (_key is null)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    raw = _key.DeriveRawSecretAgreement(phonePublicKey);
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        public string ToJson()
+        {
+            return "{\n"
+                 + "   \"auth_version\" : 1,\n"
+                 + "   \"id\" : \"" + IdBase64 + "\",\n"
+                 + "   \"public_key\" : \"" + PublicKeyBase64 + "\",\n"
+                 + "   \"timestamp\" : \"" + Timestamp + "\"\n"
+                 + "}\n";
+        }
+
+        public void Dispose()
+        {
+            lock (_keyLock)
+            {
+                _key?.Dispose();
+                _key = null;
+            }
+        }
+    }
+
     /// <summary>一条 7236 连接的会话状态（共享密钥在 AuthResponse 之后才有）。</summary>
     private sealed class Session
     {
         public required string Peer { get; init; }
+
+        /// <summary>该连接认证所匹配到的那一轮 rsp 认证上下文（AuthSuccess 必须使用同一份）。</summary>
+        public AuthContext? AuthInfoContext { get; set; }
 
         /// <summary>这条连接在 <c>PairSuccess</c> 里通告的 <c>remote_transportbus_id</c>（每条连接一个）。</summary>
         public required string TransportBusId { get; init; }
@@ -1031,12 +1231,33 @@ public sealed class OdmfServer : IDisposable
 
         /// <summary>最近一次收到手机 ping 的时刻（UTC），用于判断会话是否还活着。</summary>
         public DateTime LastPingUtc { get; set; }
+
+        /// <summary>未认证握手阶段的总超时；完成 AuthSuccess 后取消。</summary>
+        public CancellationTokenSource? HandshakeDeadline { get; set; }
     }
 
     private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
     {
         var peer = client.Client.RemoteEndPoint?.ToString() ?? "?";
         var local = client.Client.LocalEndPoint?.ToString() ?? "?";
+        var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? string.Empty;
+
+        // 只接受当前活跃 DataBus 对端，或最近收到过 rsp_odmf_key 的手机 IP。
+        // 这样普通局域网主机即使知道 7236 端口也拿不到 OdmfAuthRequest，更无法伪造 AuthSuccess。
+        if (!IsPeerAuthorized(remoteIp))
+        {
+            LogRejectedClient("来源未授权", peer);
+            client.Dispose();
+            return;
+        }
+
+        if (Volatile.Read(ref _openConnections) >= MaxOpenConnections)
+        {
+            LogRejectedClient("并发连接过多", peer);
+            client.Dispose();
+            return;
+        }
+
         _log.Info("ODMF", $"*** 手机连上 7236：{peer} -> 本机 {local} —— rsp_odmf_key 生效了 ***");
 
         var session = new Session { Peer = peer, TransportBusId = NextTransportBusId() };
@@ -1045,6 +1266,11 @@ public sealed class OdmfServer : IDisposable
         // 连接级计数（不要求配对）：从 accept 到 finally 全程为真，见 HasRecentlyOpenedConnection。
         Interlocked.Increment(ref _openConnections);
         Interlocked.Exchange(ref _lastAcceptTicks, DateTime.UtcNow.Ticks);
+
+        using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        handshakeCts.CancelAfter(HandshakeTimeout);
+        session.HandshakeDeadline = handshakeCts;
+        var sessionCt = handshakeCts.Token;
 
         try
         {
@@ -1065,8 +1291,8 @@ public sealed class OdmfServer : IDisposable
 
                     try
                     {
-                        await SendAsync(stream, BuildAuthRequestJson(), ct).ConfigureAwait(false);
-                        await SendByeAsync(stream, session, ct).ConfigureAwait(false);
+                        await SendAsync(stream, BuildAuthRequestJson(), sessionCt).ConfigureAwait(false);
+                        await SendByeAsync(stream, session, sessionCt).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
@@ -1078,15 +1304,15 @@ public sealed class OdmfServer : IDisposable
                 }
 
                 // 官方时序：**PC 先说话**（不是等手机发）。
-                await SendAsync(stream, BuildAuthRequestJson(), ct).ConfigureAwait(false);
+                await SendAsync(stream, BuildAuthRequestJson(), sessionCt).ConfigureAwait(false);
 
                 var pending = new List<byte>(4096);
                 var buffer = new byte[8192];
                 var totalRead = 0;
 
-                while (!ct.IsCancellationRequested)
+                while (!sessionCt.IsCancellationRequested)
                 {
-                    var read = await stream.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
+                    var read = await stream.ReadAsync(buffer.AsMemory(), sessionCt).ConfigureAwait(false);
                     if (read <= 0)
                     {
                         break;
@@ -1095,7 +1321,7 @@ public sealed class OdmfServer : IDisposable
                     totalRead += read;
                     pending.AddRange(buffer.AsSpan(0, read).ToArray());
 
-                    if (!await DrainFramesAsync(stream, session, pending, ct).ConfigureAwait(false))
+                    if (!await DrainFramesAsync(stream, session, pending, sessionCt).ConfigureAwait(false))
                     {
                         return;
                     }
@@ -1153,6 +1379,7 @@ public sealed class OdmfServer : IDisposable
         {
             // 先把流摘掉：后台的兜底定时器可能正拿着这条 Session 准备写，别让它写已释放的 socket。
             session.Stream = null;
+            session.HandshakeDeadline = null;
 
             // 这条连接自己的媒体面（UDP socket + DTLS）随连接一起释放；
             // 如果它正是给 UI 供画面的那条，把 _mediaSession 让出来，另一条连接下次有帧就能接手。
@@ -1491,18 +1718,13 @@ public sealed class OdmfServer : IDisposable
 
         using (phoneKey)
         {
-            byte[] raw;
-            try
+            var contexts = SnapshotAuthContexts();
+            if (contexts.Count == 0)
             {
-                raw = _key.DeriveRawSecretAgreement(phoneKey.PublicKey);   // P-256 -> 32 字节 X
-            }
-            catch (Exception ex)
-            {
-                _log.Warn("ODMF", $"ECDH 计算失败：{ex.GetType().Name}: {ex.Message}");
+                _log.Warn("ODMF", $"[X] 拒绝 AuthResponse：本进程还没签发过 odmf_auth_info（没有任何可匹配的上下文）");
                 return;
             }
 
-            var idBytes = Encoding.ASCII.GetBytes(_authIdDigits);
             var phoneDer = Convert.FromBase64String(phonePublicKeyB64);
             session.PhoneKeyDer = phoneDer;
             session.PhoneTimestamp = phoneTimestamp;
@@ -1513,7 +1735,6 @@ public sealed class OdmfServer : IDisposable
             // [*] 定案的那把 AAD：手机 auth_info.timestamp 原文
             var phoneTsBytes = Encoding.ASCII.GetBytes(phoneTimestamp);
 
-            _log.Info("ODMF", $"ECDH 共享密钥（原始 X）{raw.Length}B：{Convert.ToHexString(raw)}");
             _log.Info("ODMF", $"  手机 auth_info.timestamp = \"{phoneTimestamp}\""
                               + "（手机->PC 方向的 AAD，已定案）；"
                               + $"手机 auth_info.iv(base64->原文) = \"{TryDecodeIvText(auth.Iv)}\"");
@@ -1539,33 +1760,88 @@ public sealed class OdmfServer : IDisposable
                 return;
             }
 
-            // ① 定案路径：rawECDH + base64(iv) + AAD=手机 ts
-            byte[] plain;
-            if (phoneTsBytes.Length > 0
-                && TryDecryptGcm(raw, iv, cipher, phoneTsBytes, out var plainFast))
+            AuthContext? matchedContext = null;
+            byte[]? matchedKey = null;
+            byte[]? matchedAad = null;
+            var matchedKeyName = string.Empty;
+            var idMismatch = false;
+            var phonePublicKey = phoneKey.PublicKey;
+
+            // 按最近签发顺序逐一尝试：同一轮手机可能并发 2–4 条连接，旧一轮的上下文在宽限期内也保留。
+            foreach (var authContext in contexts)
             {
-                session.Key = raw;
-                session.Aad = phoneTsBytes;
-                session.KeyName = "key=rawECDH, aad=phone.auth_info.timestamp";
-                plain = plainFast;
+                if (!authContext.TryDeriveRaw(phonePublicKey, out var raw))
+                {
+                    continue;
+                }
+
+                var idBytes = Encoding.ASCII.GetBytes(authContext.IdDigits);
+
+                // ① 定案路径：rawECDH + base64(iv) + AAD=手机 ts
+                if (phoneTsBytes.Length > 0
+                    && TryDecryptGcm(raw, iv, cipher, phoneTsBytes, out var plainFast))
+                {
+                    if (CryptographicOperations.FixedTimeEquals(plainFast, idBytes))
+                    {
+                        matchedContext = authContext;
+                        matchedKey = raw;
+                        matchedAad = phoneTsBytes;
+                        matchedKeyName = "key=rawECDH, aad=phone.auth_info.timestamp";
+                        break;
+                    }
+
+                    idMismatch = true;
+                    continue;
+                }
+
+                // ② 兜底候选：KDF × AAD 全试一遍，解出的明文仍必须等于对应上下文的 id。
+                if (TryDecryptWithCandidates(
+                        raw, idBytes, phoneDer, phoneTsBytes, cipher, iv,
+                        out var candidatePlain, out var candidateKey, out var candidateAad, out var candidateName))
+                {
+                    if (CryptographicOperations.FixedTimeEquals(candidatePlain, idBytes))
+                    {
+                        matchedContext = authContext;
+                        matchedKey = candidateKey;
+                        matchedAad = candidateAad;
+                        matchedKeyName = candidateName;
+                        break;
+                    }
+
+                    idMismatch = true;
+                }
             }
-            else if (!TryDecryptWithCandidates(session, raw, idBytes, phoneDer, phoneTsBytes, cipher, iv, out plain))
+
+            if (matchedContext is null || matchedKey is null || matchedAad is null)
             {
-                _log.Warn("ODMF", "[X] 连定案的 rawECDH + iv + AAD=手机 ts 都没解开，兜底候选也全败 —— "
-                                  + "握手停在这里，不会发 AuthSuccess。");
+                if (idMismatch)
+                {
+                    _log.Warn("ODMF", "[X] 拒绝 AuthResponse：回传的 id 与任一已签发上下文都不一致，"
+                                      + "不会再下发 AuthSuccess。");
+                }
+                else
+                {
+                    _log.Warn("ODMF", $"[X] 拒绝 AuthResponse：{contexts.Count} 个已签发上下文都解不开"
+                                      + "（手机可能用了已被淘汰的旧 rsp_odmf_key，或密钥/iv/密文异常）—— "
+                                      + "握手停在这里，不会发 AuthSuccess。");
+                }
+
+                session.Key = null;
+                session.Aad = null;
+                session.AuthInfoContext = null;
+                session.Authenticated = false;
                 return;
             }
 
-            var plainText = ToPrintable(plain);
-            _log.Info("ODMF", $"[OK] 身份校验成功：KDF={session.KeyName}，明文 {plain.Length}B = \"{LogSensitive.Text(plainText)}\"");
+            session.Key = matchedKey;
+            session.Aad = matchedAad;
+            session.KeyName = matchedKeyName;
+            session.AuthInfoContext = matchedContext;
 
-            if (!string.Equals(plainText, _authIdDigits, StringComparison.Ordinal))
-            {
-                _log.Warn("ODMF", $"[!] 手机回传的 id 与我们通告的不同（我们={LogSensitive.Text(_authIdDigits)}，它={LogSensitive.Text(plainText)}）。"
-                                  + "官方实现也是只校验能否解开，这里继续。");
-            }
+            _log.Info("ODMF", $"[OK] 身份校验成功：KDF={session.KeyName}，id 校验一致（明文已隐藏）");
 
             session.Authenticated = true;
+            session.HandshakeDeadline?.CancelAfter(Timeout.Infinite);
             await SendAuthSuccessAsync(stream, session, ct).ConfigureAwait(false);
         }
     }
@@ -1606,11 +1882,15 @@ public sealed class OdmfServer : IDisposable
     /// 兜底：把候选 KDF × 候选 AAD 全试一遍，用 GCM tag 判定哪一组是对的。
     /// 定案的是「rawECDH + AAD=手机 ts」，这里只是防固件差异，不作为主路径。
     /// </summary>
-    private bool TryDecryptWithCandidates(
-        Session session, byte[] raw, byte[] idBytes, byte[] phoneDer, byte[] phoneTsBytes,
-        byte[] cipher, byte[] iv, out byte[] plain)
+    private static bool TryDecryptWithCandidates(
+        byte[] raw, byte[] idBytes, byte[] phoneDer, byte[] phoneTsBytes,
+        byte[] cipher, byte[] iv,
+        out byte[] plain, out byte[] sessionKey, out byte[] sessionAad, out string keyName)
     {
         plain = Array.Empty<byte>();
+        sessionKey = Array.Empty<byte>();
+        sessionAad = Array.Empty<byte>();
+        keyName = string.Empty;
 
         var cipherText = cipher.AsSpan(0, cipher.Length - TagSize).ToArray();
         var tag = cipher.AsSpan(cipher.Length - TagSize).ToArray();
@@ -1632,7 +1912,7 @@ public sealed class OdmfServer : IDisposable
             ("heycast_odmf", Encoding.ASCII.GetBytes(UserName)),
         };
 
-        foreach (var (keyName, key) in keys)
+        foreach (var (kdfName, key) in keys)
         {
             foreach (var (aadName, aad) in aads)
             {
@@ -1643,9 +1923,9 @@ public sealed class OdmfServer : IDisposable
                     // 空数组 = 无 AAD，与传 null 等价；显式传数组避免可空性告警
                     gcm.Decrypt(iv, cipherText, tag, buf, aad);
 
-                    session.Key = key;
-                    session.Aad = aad;
-                    session.KeyName = $"key={keyName}, aad={aadName}";
+                    sessionKey = key;
+                    sessionAad = aad;
+                    keyName = $"key={kdfName}, aad={aadName}";
                     plain = buf;
                     return true;
                 }
@@ -1682,7 +1962,8 @@ public sealed class OdmfServer : IDisposable
     private async Task SendAuthSuccessAsync(NetworkStream stream, Session session, CancellationToken ct)
     {
         var key = session.Key;
-        if (key is null)
+        var authContext = session.AuthInfoContext;
+        if (key is null || authContext is null)
         {
             return;
         }
@@ -1690,7 +1971,7 @@ public sealed class OdmfServer : IDisposable
         // 明文里那把 `key` 不只是「给手机看的凭据」：配对之后的 transport 层
         // （`01 + ts13 + nonce12 + 密文`）用的就是它。这里提前落到 session，
         // 后面解手机帧 / 发我方帧都从 session.OdmfKey 取（见 Session.OdmfKey 注释）。
-        session.OdmfKey = Convert.FromBase64String(_authSuccessKey);
+        session.OdmfKey = Convert.FromBase64String(authContext.SuccessKey);
 
         // iv：**12 个 ASCII 数字**，JSON 里再 base64 一层 => 16 字符；
         // nonce 就是这 12 个数字字符本身（手机侧 base64decode(iv) 得到的就是它，双方用同一个）。
@@ -1703,7 +1984,7 @@ public sealed class OdmfServer : IDisposable
         // nonce 只要双方一致就能解密，内容本身不参与校验，所以两种都能通；
         // 但若手机侧真的校验了「前 8 位 = 通告的 id」，纯随机必挂、这个形态必过
         // => 取「id + 4 位随机」，它是两种假设的交集，严格更安全。
-        var iv = _authIdDigits + RandomDigits(4);
+        var iv = authContext.IdDigits + RandomDigits(4);
         var ivBytes = Encoding.ASCII.GetBytes(iv);
 
         // timestamp：要 **13 位数字**。官方 `sub_1802ED660(&v96, 13)` 是纯随机数字串 ——
@@ -1718,8 +1999,8 @@ public sealed class OdmfServer : IDisposable
         //   逐字节验算：`{\n`(2) + `   "id" : "<12>",\n`(26) + `   "key" : "<44>"\n`(58) + `}`(1) + `\n`(1) = 88
         //   —— 与抓包 `encrypt_cipher` 140 个 base64 字符 = 104B、减 16B GCM tag 完全一致。
         var plain = "{\n"
-                    + "   \"id\" : \"" + _authIdBase64 + "\",\n"
-                    + "   \"key\" : \"" + _authSuccessKey + "\"\n"
+                    + "   \"id\" : \"" + authContext.IdBase64 + "\",\n"
+                    + "   \"key\" : \"" + authContext.SuccessKey + "\"\n"
                     + "}\n";
         var plainBytes = Encoding.UTF8.GetBytes(plain);
         _log.Info("ODMF", $"AuthSuccess 明文 {plainBytes.Length}B（官方 88B）："
@@ -1819,7 +2100,7 @@ public sealed class OdmfServer : IDisposable
 
         try
         {
-            handler(PeerAddress(peer));
+            handler(ExtractPeerIp(peer));
         }
         catch (Exception ex)
         {
@@ -1837,7 +2118,7 @@ public sealed class OdmfServer : IDisposable
 
         try
         {
-            handler(PeerAddress(peer));
+            handler(ExtractPeerIp(peer));
         }
         catch (Exception ex)
         {
@@ -1846,7 +2127,7 @@ public sealed class OdmfServer : IDisposable
     }
 
     /// <summary><c>"192.168.1.10:54321"</c> -> <c>"192.168.1.10"</c>。解析不了就原样返回。</summary>
-    private static string PeerAddress(string peer)
+    private static string ExtractPeerIp(string peer)
     {
         if (IPEndPoint.TryParse(peer, out var endpoint))
         {
@@ -3683,7 +3964,17 @@ public sealed class OdmfServer : IDisposable
         _listener = null;
         _cts?.Dispose();
         _cts = null;
-        _key.Dispose();
+        List<AuthContext> contexts;
+        lock (_authContextLock)
+        {
+            contexts = _authContexts.ToList();
+            _authContexts.Clear();
+        }
+
+        foreach (var context in contexts)
+        {
+            context.Dispose();
+        }
 
         // 媒体面持有 UDP socket 与 DTLS，不释放的话退出会拖到超时才落干净。
         List<Session> sessions;

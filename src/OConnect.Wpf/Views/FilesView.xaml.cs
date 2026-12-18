@@ -13,6 +13,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 using OConnect.Core.Infrastructure;
+using OConnect.Core.Media;
 using OConnect.Core.Models;
 using OConnect.Core.Transfer;
 using OConnect.Wpf.Hosting;
@@ -99,6 +100,9 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
 
     /// <summary>当前打开的是哪个分类（图片/下载/…）。为空表示在「目录」树里或在一级菜单上。</summary>
     private string? _activeCategoryName;
+
+    /// <summary>当前分类是否就是手机回收站（决定删除走可恢复移入还是带 recycleId 的彻底删除）。</summary>
+    private bool _activeIsRecycleBin;
 
     /// <summary>是不是在一级菜单列表上（还没进任何分类或目录）。</summary>
     private bool _atRootMenu = true;
@@ -711,6 +715,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
             ClearSelectionState();
             _currentPath = string.Empty;
             _activeCategoryName = null;
+            _activeIsRecycleBin = false;
             _atRootMenu = true;
             RebuildCrumbs();
             OnPropertyChanged(nameof(CanGoUp));
@@ -797,6 +802,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
                 _rootPath = firstPath;
                 _currentPath = firstPath;
                 _activeCategoryName = null;
+                _activeIsRecycleBin = false;
                 _atRootMenu = false;
                 RebuildCrumbs();
                 OnPropertyChanged(nameof(CanGoUp));
@@ -1084,7 +1090,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
         catch (Exception ex)
         {
             StatusText = "打开目录失败";
-            _host.Log.Exception("Files", ex, $"打开菜单 {entry.Name} 失败");
+            _host.Log.Exception("Files", ex, $"打开菜单 {LogSensitive.Text(entry.Name)} 失败");
         }
     }
 
@@ -1117,6 +1123,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
             ClearSelectionState();
             _currentPath = string.Empty;
             _activeCategoryName = menu.Name;
+            _activeIsRecycleBin = menu.IsRecycleBin;
             _atRootMenu = false;
             _totalCount = result.Entries.Count;
             _remaining = 0;
@@ -1169,6 +1176,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
             ReplaceEntries(new List<RemoteEntry>(cached));
             _currentPath = path;
             _activeCategoryName = null;
+            _activeIsRecycleBin = false;
             _atRootMenu = false;
             _totalCount = cached.Count;
             _nextPageNo = 2;
@@ -1214,6 +1222,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
             ReplaceEntries(entries);
             _currentPath = path;
             _activeCategoryName = null;
+            _activeIsRecycleBin = false;
             _atRootMenu = false;
             RebuildCrumbs();
             SetDeviceHint(entries.Count == 0 ? "这个目录是空的。" : string.Empty);
@@ -2246,6 +2255,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
                 ClearSelectionState();
                 _currentPath = entry.RelativePath;
                 _activeCategoryName = null;
+                _activeIsRecycleBin = false;
                 _atRootMenu = false;
                 _totalCount = album.Entries.Count;
                 _remaining = 0;
@@ -2263,13 +2273,31 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
                 return;
             }
 
-            // ≤10MB 的图片：读进内存直接看，不落盘。失败（没会话/超上限/端口问题）
-            // 回退老路：下载完成后打开。视频和大图仍走下载。
-            if (SelectedDevice is not null
-                && IsPreviewableImage(entry)
-                && entry.Size <= AppHost.MemoryPreviewMaxBytes
-                && await TryMemoryPreviewAsync(entry))
+            // 双击只允许打开 20MB 以内的图片或视频；其他类型/超大文件不下载、不调用系统默认程序。
+            var isImage = MediaContentGuard.IsImageExtension(entry.Name);
+            var isVideo = MediaContentGuard.IsVideoExtension(entry.Name);
+            if (!isImage && !isVideo)
             {
+                StatusText = "只能打开 20MB 以内的图片或视频";
+                return;
+            }
+
+            if (entry.Size > AppHost.MemoryPreviewMaxBytes)
+            {
+                StatusText = "只能打开 20MB 以内的图片或视频";
+                return;
+            }
+
+            // ≤20MB 的图片读进内存直接看；内存预览失败只提示，不再自动下载。
+            // 视频下载后用内嵌播放器预览；失败同样只提示，不调用系统默认程序。
+            if (isImage)
+            {
+                if (SelectedDevice is not null && await TryMemoryPreviewAsync(entry))
+                {
+                    return;
+                }
+
+                StatusText = "预览失败，请下载查看";
                 return;
             }
 
@@ -2277,7 +2305,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            _host.Log.Exception("Files", ex, $"打开 {entry.Name} 失败");
+            _host.Log.Exception("Files", ex, $"打开 {LogSensitive.Text(entry.Name)} 失败");
             StatusText = "打开失败";
         }
         finally
@@ -2613,22 +2641,18 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            _host.Log.Exception("Files", ex, $"下载 {entry.Name} 失败");
+            _host.Log.Exception("Files", ex, $"下载 {LogSensitive.Text(entry.Name)} 失败");
             StatusText = "下载失败";
         }
     }
 
     /// <summary>双击能进内存预览的图片类型（含 HEIC/HEIF/AVIF，Core 自带 libheif 解码）。</summary>
     private static bool IsPreviewableImage(RemoteEntry entry)
-    {
-        var ext = Path.GetExtension(entry.Name).ToLowerInvariant();
-        return ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".bmp" or ".webp"
-            or ".tif" or ".tiff" or ".heic" or ".heif" or ".avif";
-    }
+        => MediaContentGuard.IsImageExtension(entry.Name);
 
     /// <summary>
-    /// 内存预览：≤10MB 的图片整段读进内存开预览窗，一个字节都不落盘。
-    /// 进度写状态栏；任何失败都返回 false，让调用方回退「下载后打开」。
+    /// 内存预览：≤20MB 的图片整段读进内存开预览窗，一个字节都不落盘。
+    /// 进度写状态栏；内容校验失败或网络等失败只提示“预览失败，请下载查看”，不再自动回退下载。
     /// </summary>
     private async Task<bool> TryMemoryPreviewAsync(RemoteEntry entry)
     {
@@ -2652,6 +2676,13 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
                 lastPct = pct;
                 Dispatcher.BeginInvoke(() => StatusText = $"正在读取预览：{entry.Name}… {pct}%");
             }, CancellationToken.None);
+
+            if (!MediaContentGuard.TryValidateBytes(bytes, entry.Name, out _, out var invalidReason))
+            {
+                _host.Log.Warn("Files", $"已阻止预览 {LogSensitive.Text(entry.Name)}：{invalidReason}");
+                StatusText = "预览失败，请下载查看";
+                return true;
+            }
 
             // 当前视图（排序/过滤后）里可内存预览的图片序列快照，供 ←→ / 两侧按钮换图。
             var seq = new List<RemoteEntry>();
@@ -2696,6 +2727,13 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
                     try
                     {
                         var data = await _host.DownloadPreviewBytesAsync(target, null, CancellationToken.None);
+                        if (!MediaContentGuard.TryValidateBytes(data, target.Name, out _, out var invalidReason))
+                        {
+                            _host.Log.Warn("Files", $"已阻止切换预览 {LogSensitive.Text(target.Name)}：{invalidReason}");
+                            await Dispatcher.BeginInvoke(() => StatusText = "预览失败，请下载查看");
+                            return null;
+                        }
+
                         cur = j;
                         return MakeSource(target, j, data);
                     }
@@ -2703,7 +2741,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
                     {
                         _host.Log.Exception("Files", ex, $"预览切换 {target.Name} 失败");
                         // 下载续体可能在线程池线程上，回 UI 线程写状态栏；await 消 CS4014 且保证写完再返回。
-                        await Dispatcher.BeginInvoke(() => StatusText = $"切换失败：{target.Name}");
+                        await Dispatcher.BeginInvoke(() => StatusText = "预览失败，请下载查看");
                         return null;
                     }
                 };
@@ -2715,8 +2753,8 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            _host.Log.Exception("Files", ex, $"内存预览 {entry.Name} 失败，回退下载后打开");
-            StatusText = "内存预览失败，改为下载后打开";
+            _host.Log.Exception("Files", ex, $"内存预览 {LogSensitive.Text(entry.Name)} 失败");
+            StatusText = "预览失败，请下载查看";
             return false;
         }
     }
@@ -2730,6 +2768,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
 
         if (task.State != TransferState.Completed || string.IsNullOrEmpty(task.LocalPath))
         {
+            StatusText = "预览失败，请下载查看";
             return;
         }
 
@@ -2775,21 +2814,19 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
     {
         try
         {
-            var ext = Path.GetExtension(path).ToLowerInvariant();
-            if (ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".bmp" or ".webp" or ".tif" or ".tiff"
-                or ".heic" or ".heif" or ".avif"
-                or ".mp4" or ".mkv" or ".mov" or ".webm" or ".avi" or ".m4v")
+            // 只允许 ≤20MB 的图片/视频走内嵌预览；不再按扩展名用系统默认程序打开任意下载文件。
+            if (!MediaContentGuard.ValidateLocalMedia(path, out _, out var invalidReason))
             {
-                PreviewWindow.Show(path);
+                _host.Log.Warn("Files", $"拒绝打开 {LogSensitive.Text(path)}：{invalidReason}");
+                StatusText = "预览失败，请下载查看";
+                return;
             }
-            else
-            {
-                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-            }
+
+            PreviewWindow.Show(path);
         }
         catch (Exception ex)
         {
-            _host.Log.Exception("Files", ex, $"打开本地文件失败：{path}");
+            _host.Log.Exception("Files", ex, $"打开本地文件失败：{LogSensitive.Text(path)}");
         }
     }
 
@@ -2932,23 +2969,135 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
         await RunOperateAsync(() => _host.FileApi.CreateFolderAsync(parent, name), $"新建文件夹「{name}」");
     }
 
+    /// <summary>
+    /// 删除前统一校验：目标必须仍在当前列表、设备未切换、路径是手机共享存储内合法子路径；
+    /// 普通视图下必须是当前目录的直接子项，回收站视图必须带 recycleId。任何一项不满足都不发删除请求。
+    /// </summary>
+    private bool TryValidateDeleteTarget(RemoteEntry? entry, out string safePath, out string reason)
+    {
+        safePath = string.Empty;
+        reason = string.Empty;
+
+        if (entry is null)
+        {
+            reason = "没有选中要删除的文件，已取消";
+            return false;
+        }
+
+        if (!HasDevice || SelectedDevice is null)
+        {
+            reason = "先连接一台手机，已取消删除";
+            return false;
+        }
+
+        if (!_entries.Contains(entry))
+        {
+            reason = "列表已刷新，目标不在当前列表里，已取消删除";
+            return false;
+        }
+
+        if (entry.IsBucket)
+        {
+            reason = "相册桶不能直接删除，请进入相册后选择具体文件";
+            return false;
+        }
+
+        if (!PhoneFileDeleteGuard.TryValidateDeletePath(entry.RelativePath, out var normalized, out reason))
+        {
+            return false;
+        }
+
+        if (!_activeIsRecycleBin && !string.IsNullOrEmpty(_currentPath))
+        {
+            var current = _currentPath.TrimEnd('/');
+            var parent = PhoneFileDeleteGuard.GetParentPath(normalized);
+            if (!string.Equals(parent, current, StringComparison.Ordinal))
+            {
+                reason = "目标不在当前目录，已取消删除";
+                return false;
+            }
+        }
+
+        if (_activeIsRecycleBin && string.IsNullOrWhiteSpace(entry.RecycleId))
+        {
+            reason = "回收站条目缺少 recycleId，已阻止彻底删除";
+            return false;
+        }
+
+        safePath = normalized;
+        return true;
+    }
+
     private async void OnDelete(object sender, RoutedEventArgs e)
     {
+        if (IsBusy)
+        {
+            StatusText = "正在处理其他操作，请稍后再试";
+            return;
+        }
+
         if (SelectedEntry is not { } entry)
         {
             return;
         }
 
-        var allowed = ConfirmWindow.Ask(
-            $"删除「{entry.Name}」？",
-            "手机上的这个文件会被删掉，不能恢复。",
-            okText: "删除");
-        if (!allowed)
+        if (!TryValidateDeleteTarget(entry, out var safePath, out var guardReason))
+        {
+            StatusText = guardReason;
+            return;
+        }
+
+        var deviceId = SelectedDevice?.Id;
+        var isRecycle = _activeIsRecycleBin;
+        var isFolder = entry.IsDirectory && !entry.IsBucket;
+        var actionWord = isRecycle ? "彻底删除" : "移到回收站";
+        var title = isRecycle
+            ? $"彻底删除「{entry.Name}」？"
+            : (isFolder ? $"删除文件夹「{entry.Name}」？" : $"删除「{entry.Name}」？");
+        var message = isRecycle
+            ? "该条目来自手机回收站，彻底删除后无法恢复。"
+            : isFolder
+                ? "该文件夹及其内部所有内容都会被移入手机回收站（可在手机回收站恢复）。"
+                : "该文件会被移入手机回收站（可在手机回收站恢复）。";
+
+        if (!ConfirmWindow.Ask(title, message, okText: actionWord, safeDefault: true))
         {
             return;
         }
 
-        await RunOperateAsync(() => _host.FileApi.DeleteAsync(entry.RelativePath), $"删除「{entry.Name}」");
+        // 文件夹或回收站彻底删除：再加一道确认，防止连点/误触。
+        if ((isRecycle || isFolder)
+            && !ConfirmWindow.Ask(
+                "再次确认删除？",
+                $"请再次确认：即将{actionWord}「{entry.Name}」。{(isRecycle ? "彻底删除后无法恢复。" : "文件夹内含内容会一起移入回收站。")}",
+                okText: actionWord,
+                safeDefault: true))
+        {
+            return;
+        }
+
+        if (!string.Equals(SelectedDevice?.Id, deviceId, StringComparison.Ordinal))
+        {
+            StatusText = "设备已切换，已取消删除";
+            return;
+        }
+
+        // 弹窗期间列表/选择可能被后台刷新，操作前再校验一次。
+        if (!TryValidateDeleteTarget(entry, out safePath, out guardReason))
+        {
+            StatusText = guardReason;
+            return;
+        }
+
+        if (IsBusy)
+        {
+            return;
+        }
+
+        var label = $"{actionWord}「{entry.Name}」";
+        await RunOperateAsync(
+            () => _host.FileApi.DeleteAsync(safePath, isRecycle ? entry.RecycleId : null),
+            label);
     }
 
     /// <summary>
@@ -2977,31 +3126,101 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
     /// </summary>
     private async void OnBatchDelete(object sender, RoutedEventArgs e)
     {
-        var targets = _selectedEntries.ToList();
+        if (IsBusy)
+        {
+            StatusText = "正在处理其他操作，请稍后再试";
+            return;
+        }
+
+        var targets = _selectedEntries.Distinct().ToList();
         if (targets.Count == 0)
         {
             return;
         }
 
-        var allowed = ConfirmWindow.Ask(
-            $"删除选中的 {targets.Count} 项？",
-            "手机上的这些文件会被删掉，不能恢复。",
-            okText: "删除");
-        if (!allowed)
+        foreach (var entry in targets)
+        {
+            if (!TryValidateDeleteTarget(entry, out _, out var reason))
+            {
+                StatusText = $"未删除任何项目：{reason}";
+                return;
+            }
+        }
+
+        var deviceId = SelectedDevice?.Id;
+        var isRecycle = _activeIsRecycleBin;
+        var folderCount = targets.Count(e => e.IsDirectory);
+        var preview = string.Join("、", targets.Take(5).Select(e => e.Name))
+                      + (targets.Count > 5 ? $" 等共 {targets.Count} 项" : string.Empty);
+        var actionWord = isRecycle ? "彻底删除" : "移到回收站";
+        var firstMessage = isRecycle
+            ? $"所选 {targets.Count} 项来自手机回收站，彻底删除后无法恢复。\n{preview}"
+            : $"所选 {targets.Count} 项（含 {folderCount} 个文件夹）将移入手机回收站，可在手机回收站恢复。\n{preview}";
+
+        if (!ConfirmWindow.Ask(
+                $"将{actionWord}选中的 {targets.Count} 项？",
+                firstMessage,
+                okText: actionWord,
+                safeDefault: true))
+        {
+            return;
+        }
+
+        // 回收站彻底删除、批量较大或含文件夹：再加一道确认。
+        if ((isRecycle || targets.Count >= 10 || folderCount > 0)
+            && !ConfirmWindow.Ask(
+                "再次确认删除？",
+                $"请再次确认：即将{actionWord} {targets.Count} 项（含 {folderCount} 个文件夹）。"
+                + (isRecycle ? "此操作无法恢复。" : "可在手机回收站恢复。"),
+                okText: actionWord,
+                safeDefault: true))
+        {
+            return;
+        }
+
+        if (!string.Equals(SelectedDevice?.Id, deviceId, StringComparison.Ordinal))
+        {
+            StatusText = "设备已切换，已取消删除";
+            return;
+        }
+
+        foreach (var entry in targets)
+        {
+            if (!TryValidateDeleteTarget(entry, out _, out var reason))
+            {
+                StatusText = $"目标列表已变化，已取消整批删除：{reason}";
+                return;
+            }
+        }
+
+        if (IsBusy)
         {
             return;
         }
 
         IsBusy = true;
+        var finalStatus = string.Empty;
         var ok = 0;
         var failed = new List<string>();
         try
         {
             foreach (var entry in targets)
             {
+                if (!string.Equals(SelectedDevice?.Id, deviceId, StringComparison.Ordinal))
+                {
+                    failed.Add("设备连接已变化，剩余项目未执行");
+                    break;
+                }
+
+                if (!TryValidateDeleteTarget(entry, out var safePath, out var reason))
+                {
+                    failed.Add($"{entry.Name}（{reason}）");
+                    continue;
+                }
+
                 try
                 {
-                    var result = await _host.FileApi.DeleteAsync(entry.RelativePath);
+                    var result = await _host.FileApi.DeleteAsync(safePath, isRecycle ? entry.RecycleId : null);
                     if (result.Success)
                     {
                         ok++;
@@ -3014,7 +3233,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
                 catch (Exception ex)
                 {
                     failed.Add(entry.Name);
-                    _host.Log.Exception("Files", ex, $"批量删除 {entry.Name} 失败");
+                    _host.Log.Exception("Files", ex, $"批量删除 {LogSensitive.Text(entry.Name)} 失败");
                 }
 
                 StatusText = $"正在删除… {ok + failed.Count} / {targets.Count}";
@@ -3023,10 +3242,12 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
         finally
         {
             IsBusy = false;
-            StatusText = failed.Count == 0
-                ? $"已删除 {ok} 项"
-                : $"已删除 {ok} 项，{failed.Count} 项失败：{string.Join("、", failed.Take(3))}";
+            var doneText = isRecycle ? "已彻底删除" : "已移入回收站";
+            finalStatus = failed.Count == 0
+                ? $"{doneText} {ok} 项"
+                : $"{doneText} {ok} 项，{failed.Count} 项失败：{string.Join("、", failed.Take(3))}";
             await ReloadCurrentViewAsync();
+            StatusText = finalStatus;
         }
     }
 
@@ -3052,23 +3273,23 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
     private async Task RunOperateAsync(Func<Task<FileApiResult>> operation, string label)
     {
         IsBusy = true;
+        var finalStatus = string.Empty;
         try
         {
             var result = await operation();
-            StatusText = result.Success ? $"{label}：完成" : $"{label}：失败（{result.Error ?? "未知错误"}）";
+            finalStatus = result.Success ? $"{label}：完成" : $"{label}：失败（{result.Error ?? "未知错误"}）";
         }
         catch (Exception ex)
         {
-            StatusText = $"{label}：失败";
-            _host.Log.Exception("Files", ex, label);
+            finalStatus = $"{label}：失败";
+            _host.Log.Exception("Files", ex, "文件操作失败：" + LogSensitive.Text(label));
         }
         finally
         {
             IsBusy = false;
-            if (!string.IsNullOrEmpty(_currentPath))
-            {
-                await LoadPathAsync(_currentPath);
-            }
+            // 目录、分类（图片/回收站…）都要重读，避免删除/重命名后还留着旧条目被再次操作。
+            await ReloadCurrentViewAsync();
+            StatusText = finalStatus;
         }
     }
 

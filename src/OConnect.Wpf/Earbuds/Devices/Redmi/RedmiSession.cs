@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using OConnect.Core.Infrastructure;
 
 
 namespace OConnect.Wpf.Earbuds;
@@ -34,7 +35,7 @@ public sealed class RedmiSession : EarbudSession
         ResetReadings();
         SetConnected(false);
         SetStatus("连接中…");
-        NotifyLog($"准备连接 {RedmiCatalog.DisplayName(Device.Name)}（{Device.Mac}），服务 UUID fd2d");
+        NotifyLog($"准备连接 {LogSensitive.Text(RedmiCatalog.DisplayName(Device.Name))}（{LogSensitive.Text(Device.Mac)}），服务 UUID fd2d");
 
         _stop = false;
         _sequence = 0;
@@ -83,7 +84,7 @@ public sealed class RedmiSession : EarbudSession
 
         SetConnected(true);
         SetStatus($"已连接 · {RedmiCatalog.DisplayName(Device.Name)}");
-        NotifyLog($"已连接 {Device.Name}（{Device.Mac}），协议=RCSP / SAFER+");
+        NotifyLog($"已连接 {LogSensitive.Text(Device.Name)}（{LogSensitive.Text(Device.Mac)}），协议=RCSP / SAFER+");
 
         _txThread = new Thread(TxLoop) { IsBackground = true, Name = "redmi-tx" };
         _txThread.Start();

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using OConnect.Core.Infrastructure;
 
 
 namespace OConnect.Wpf.Earbuds;
@@ -71,7 +72,7 @@ public sealed class OppoSession : EarbudSession
 
         SetConnected(true);
         SetStatus($"已连接 · {OppoCatalog.DisplayName(Device.Name)}");
-        NotifyLog($"已连接 {Device.Name}（{Device.Mac}），协议=OPO v1 RFCOMM 通道 {_socket.Channel}");
+        NotifyLog($"已连接 {LogSensitive.Text(Device.Name)}（{LogSensitive.Text(Device.Mac)}），协议=OPO v1 RFCOMM 通道 {_socket.Channel}");
 
         _txThread = new Thread(TxLoop) { IsBackground = true, Name = "oppo-tx" };
         _txThread.Start();

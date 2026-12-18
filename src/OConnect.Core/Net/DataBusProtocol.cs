@@ -487,7 +487,7 @@ public static class DataBusProtocol
     /// </summary>
     /// <param name="serverIp">手机该连的地址：报 DataBus 这条连接上**对端看到的我方地址**。</param>
     /// <param name="port">固定 7236。</param>
-    /// <param name="odmfAuthInfoJson">V3 原文，由 <see cref="OdmfServer.BuildAuthInfoJson"/> 生成（公钥必须是 7236 服务端那把）。</param>
+    /// <param name="odmfAuthInfoJson">V3 原文，由 <see cref="OdmfServer.IssueAuthInfo"/> 生成（公钥必须是 7236 服务端当前轮那把）。</param>
     /// <param name="odmfAuthInfoJson">
     /// 传 <c>null</c> ⇒ **刻意不带 <c>odmf_auth_info</c> 字段**，用于「只修缓存、不开镜」的修复帧
     /// （见 <see cref="BuildOdmfKeyCacheRepairPayload"/>）。

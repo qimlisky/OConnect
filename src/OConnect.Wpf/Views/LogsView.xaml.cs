@@ -31,7 +31,7 @@ public partial class LogsView : UserControl, INotifyPropertyChanged
     private readonly DispatcherTimer _timer;
     private IDisposable? _subscription;
 
-    private LogLevel _minimum = LogLevel.Error;    // 默认看错误（和日志落盘级别一致），切「全部」即关掉这层过滤
+    private LogLevel _minimum = LogLevel.Warn;    // 与 XAML 默认选中「告警以上」保持一致；切「全部」即关掉这层过滤
     private bool _programOnly;   // 原版默认不过滤：开关关闭，显示全部级别
     private bool _ready;
 
@@ -66,12 +66,20 @@ public partial class LogsView : UserControl, INotifyPropertyChanged
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        // 开关和字段对齐：XAML 里默认开，字段默认也要开，否则界面显示"开"但筛选没生效
+        // 开关和下拉框状态对齐：XAML 初始化时 SelectionChanged 早于 _ready，会被忽略，
+        // 这里按界面当前选中项重新同步一次，避免显示「告警以上」却按 Error 过滤。
         _programOnly = OnlyProgram.IsChecked == true;
+        _minimum = LevelFromSelection(LevelFilter.SelectedIndex);
 
         if (!_ready)
         {
             _ready = true;
+            // 首次打开日志页也要把启动以来内存里的日志补进来；否则在页面打开前已有日志时
+            // 列表会一直显示 0 条，直到下一条新日志产生。
+            foreach (var entry in _log.Snapshot(MaxRows))
+            {
+                _all.Add(entry);
+            }
         }
         else
         {
@@ -98,6 +106,14 @@ public partial class LogsView : UserControl, INotifyPropertyChanged
         OnPropertyChanged(nameof(LogPathText));
         ScrollToEnd();
     }
+
+    private static LogLevel LevelFromSelection(int selectedIndex) => selectedIndex switch
+    {
+        0 => LogLevel.Debug,
+        2 => LogLevel.Warn,
+        3 => LogLevel.Error,
+        _ => LogLevel.Info,
+    };
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
@@ -211,13 +227,7 @@ public partial class LogsView : UserControl, INotifyPropertyChanged
             return;
         }
 
-        _minimum = LevelFilter.SelectedIndex switch
-        {
-            0 => LogLevel.Debug,
-            2 => LogLevel.Warn,
-            3 => LogLevel.Error,
-            _ => LogLevel.Info,
-        };
+        _minimum = LevelFromSelection(LevelFilter.SelectedIndex);
 
         RebuildRows();
         if (AutoScroll.IsChecked == true)

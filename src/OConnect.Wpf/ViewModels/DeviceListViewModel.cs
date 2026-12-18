@@ -270,13 +270,13 @@ public sealed class DeviceListViewModel : ObservableObject
             }
 
             _host.Devices.Remove(device.Id);
-            _host.Log.Info("Device", $"已忘记设备 {device.DisplayName}");
+            _host.Log.Info("Device", $"已忘记设备 {LogSensitive.Text(device.DisplayName)}");
             Reload();
         }
         catch (Exception ex)
         {
             SetError("忘记设备失败：" + ex.Message);
-            _host.Log.Exception("Device", ex, $"忘记 {device.DisplayName} 失败");
+            _host.Log.Exception("Device", ex, $"忘记 {LogSensitive.Text(device.DisplayName)} 失败");
         }
     }
 
@@ -313,7 +313,7 @@ public sealed class DeviceListViewModel : ObservableObject
             // 手动加回来 = 用户想连：解除之前「断开」留下的拒收/暂停。
             _host.ResumeDevice(address);
             _host.Discovery.ReconnectNow($"{address}:{port}", "手动添加的设备");
-            _host.Log.Info("Device", $"手动添加 {address}:{port}（{device.DisplayName}）");
+            _host.Log.Info("Device", $"手动添加 {address}:{port}（{LogSensitive.Text(device.DisplayName)}）");
             Reload();
         }
         catch (Exception ex)

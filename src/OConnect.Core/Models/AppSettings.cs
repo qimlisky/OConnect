@@ -58,14 +58,14 @@ public sealed class AppSettings
     public bool FilesShowTypeColumn { get; set; } = true;
 
     /// <summary>
-    /// 剪贴板同步（PC → 手机）。
-    /// **默认开**：这个功能以前默认关、且旧实现根本没生效过，用户复制了没反应会以为程序坏了。
+    /// 剪贴板同步（双向）。**默认关**：剪贴板可能包含密码、验证码等敏感文本，
+    /// 未手动开启前不自动上传到手机，也不接受手机覆盖本机剪贴板。
     /// </summary>
-    public bool EnableClipboardSync { get; set; } = true;
+    public bool EnableClipboardSync { get; set; }
 
     /// <summary>
     /// 用户是否**手动**拨过剪贴板开关。老配置文件里没有这个字段（反序列化为 false），
-    /// <see cref="Normalize"/> 据此把「历史遗留的 false」纠正成 true；用户一旦手动关过就不再覆盖。
+    /// <see cref="Normalize"/> 据此把「历史遗留的默认值」纠正成默认关闭；用户一旦手动开过就不再覆盖。
     /// </summary>
     public bool ClipboardSyncUserSet { get; set; }
 
@@ -442,11 +442,11 @@ public sealed class AppSettings
         // 提示音音量：0 表示静音（仍然保留「提示音」开关），超过 100 会削波，两头都得夹
         NoticeVolume = Math.Clamp(NoticeVolume, 0, 100);
 
-        // 剪贴板：旧版本默认关，而且那条实现从来没真的发出去过（走的是我们没有的 HTTP 接口）。
-        // 用户没手动拨过就一律按「开」处理，否则他复制了东西手机上毫无反应，只会被当成 bug。
+        // 剪贴板：可能包含密码/验证码等敏感文本，默认关闭；旧版本未手动设置过的配置也迁移为关闭，
+        // 用户手动开启后不再覆盖。
         if (!ClipboardSyncUserSet)
         {
-            EnableClipboardSync = true;
+            EnableClipboardSync = false;
         }
 
         // 策略值只认四档，写错就退回默认，不要带着一个谁都不认识的串跑下去

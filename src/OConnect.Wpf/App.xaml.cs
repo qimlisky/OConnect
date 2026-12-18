@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
+using OConnect.Core.Infrastructure;
 using OConnect.Wpf.Hosting;
 using OConnect.Wpf.Shell;
 using OConnect.Wpf.Themes;
@@ -347,7 +348,7 @@ public partial class App : Application
             return;
         }
 
-        _host.Log.Info("Drop", $"投放目标：{device.DisplayName}（{device.Address}），文件 {paths.Count} 个");
+        _host.Log.Info("Drop", $"投放目标：{LogSensitive.Text(device.DisplayName)}（{LogSensitive.Text(device.Address)}），文件 {paths.Count} 个");
 
         var tasks = new List<OConnect.Core.Models.TransferTask>();
         foreach (var path in paths)
