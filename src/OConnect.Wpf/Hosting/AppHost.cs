@@ -835,44 +835,132 @@ public sealed class AppHost : IAsyncDisposable
     {
         var directory = Settings.Current.DownloadFolder;
         Directory.CreateDirectory(directory);
+        TransferTask? task = null;
+        var meter = new TransferSpeedMeter();
 
-        var result = await RunWithPhoneCertificateTrustAsync(
-            () => PhoneTransfer.ReceivePhoneSendAsync(
-                endpoint,
-                directory,
-                TimeSpan.FromSeconds(25),
-                offer =>
+        try
+        {
+            var result = await RunWithPhoneCertificateTrustAsync(
+                () => PhoneTransfer.ReceivePhoneSendAsync(
+                    endpoint,
+                    directory,
+                    TimeSpan.FromSeconds(25),
+                    offer =>
+                    {
+                        if (task is null)
+                        {
+                            var device = Devices.FindByAddress(endpoint.Host);
+                            task = Transfers.TrackPhonePush(
+                                DescribePhonePushOffer(offer),
+                                device?.Id ?? string.Empty,
+                                device?.DisplayName ?? "手机",
+                                device?.BaseUrl ?? endpoint.Host,
+                                directory,
+                                offer.TotalBytes,
+                                () =>
+                                {
+                                    try
+                                    {
+                                        cts.Cancel();
+                                    }
+                                    catch (ObjectDisposedException)
+                                    {
+                                        // 接收会话已经收尾
+                                    }
+                                });
+                        }
+
+                        Log.Info("Transfer",
+                            $"手机发来 {LogSensitive.Text(offer.DisplayName)}（{offer.Items.Count} 个文件），保存到 {LogSensitive.Text(directory)}");
+                        NotifyTransfer("手机发来的文件",
+                            $"正在接收 {offer.DisplayName}（{offer.Items.Count} 个文件）");
+                    },
+                    (transferred, total) =>
+                    {
+                        if (task is not null)
+                        {
+                            Transfers.UpdatePhonePush(task, transferred, total, meter.Sample(transferred));
+                        }
+                    },
+                    cts.Token),
+                cts.Token).ConfigureAwait(false);
+
+            if (result.Offer is null)
+            {
+                Log.Info("Transfer", $"手机推送：{endpoint.Display} 只是端口公告，没有 sendRequest");
+                return;
+            }
+
+            if (result.SavedPaths.Count == 0)
+            {
+                if (task is not null)
                 {
-                    Log.Info("Transfer",
-                        $"手机发来 {LogSensitive.Text(offer.DisplayName)}（{offer.Items.Count} 个文件），保存到 {LogSensitive.Text(directory)}");
-                    NotifyTransfer("手机发来的文件",
-                        $"正在接收 {offer.DisplayName}（{offer.Items.Count} 个文件）");
-                },
-                null,
-                cts.Token),
-            cts.Token).ConfigureAwait(false);
+                    Transfers.FailPhonePush(task, new InvalidOperationException("手机推送没有落盘文件"), canceled: false);
+                }
 
-        if (result.Offer is null)
+                Log.Warn("Transfer", "手机推送没有落盘文件，本次不提示已接收");
+                return;
+            }
+
+            if (task is not null)
+            {
+                Transfers.CompletePhonePush(task, result.SavedPaths, result.Offer.TotalBytes);
+            }
+
+            var count = result.SavedPaths.Count;
+            var folder = count == 1
+                ? Path.GetDirectoryName(result.SavedPaths[0]) ?? directory
+                : directory;
+            NotifyTransfer("手机文件已接收",
+                count == 1
+                    ? $"{Path.GetFileName(result.SavedPaths[0])} 已保存到 {folder}"
+                    : $"{count} 个文件已保存到 {folder}");
+            Log.Info("Transfer", $"手机推送完成：{count} 个文件 → {LogSensitive.Text(folder)}");
+        }
+        catch (OperationCanceledException ex)
         {
-            Log.Info("Transfer", $"手机推送：{endpoint.Display} 只是端口公告，没有 sendRequest");
-            return;
+            if (task is not null)
+            {
+                Transfers.FailPhonePush(task, ex, canceled: cts.IsCancellationRequested);
+            }
+
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (task is not null)
+            {
+                Transfers.FailPhonePush(task, ex, canceled: false);
+            }
+
+            throw;
+        }
+    }
+
+    private static string DescribePhonePushOffer(PhoneSendOffer offer)
+    {
+        if (offer.Items.Count == 1)
+        {
+            var item = offer.Items[0];
+            if (!string.IsNullOrWhiteSpace(item.LocalName))
+            {
+                return item.LocalName;
+            }
+
+            if (!string.IsNullOrWhiteSpace(item.Name))
+            {
+                return item.Name;
+            }
         }
 
-        if (result.SavedPaths.Count == 0)
+        if (!string.IsNullOrWhiteSpace(offer.DisplayName))
         {
-            Log.Warn("Transfer", "手机推送没有落盘文件，本次不提示已接收");
-            return;
+            return offer.Items.Count > 1
+                ? $"{offer.DisplayName}（{offer.Items.Count} 个文件）"
+                : offer.DisplayName;
         }
 
-        var count = result.SavedPaths.Count;
-        var folder = count == 1
-            ? Path.GetDirectoryName(result.SavedPaths[0]) ?? directory
-            : directory;
-        NotifyTransfer("手机文件已接收",
-            count == 1
-                ? $"{Path.GetFileName(result.SavedPaths[0])} 已保存到 {folder}"
-                : $"{count} 个文件已保存到 {folder}");
-        Log.Info("Transfer", $"手机推送完成：{count} 个文件 → {LogSensitive.Text(folder)}");
+        return offer.Items.Count > 1 ? $"手机发来的 {offer.Items.Count} 个文件" : "手机发来的文件";
     }
 
     /// <summary>

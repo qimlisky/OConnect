@@ -26,6 +26,7 @@ public sealed class TransferManager : IAsyncDisposable
     private readonly object _sync = new();
     private readonly List<TransferTask> _known = new();
     private readonly Dictionary<string, CancellationTokenSource> _cancellations = new();
+    private readonly Dictionary<string, Action> _externalCancels = new();
 
     public TransferManager(LogService log, SettingsService settings)
     {
@@ -155,7 +156,8 @@ public sealed class TransferManager : IAsyncDisposable
     public void Resume(string id)
     {
         var task = Find(id);
-        if (task is null || task.State is not (TransferState.Paused or TransferState.Failed))
+        if (task is null || task.IsPhonePush
+            || task.State is not (TransferState.Paused or TransferState.Failed))
         {
             return;
         }
@@ -183,13 +185,21 @@ public sealed class TransferManager : IAsyncDisposable
             return;
         }
 
+        Action? externalCancel = null;
         lock (_sync)
         {
-            if (_cancellations.TryGetValue(id, out var cts))
+            if (!_externalCancels.TryGetValue(id, out externalCancel)
+                && _cancellations.TryGetValue(id, out var cts))
             {
                 cts.Cancel();
                 return;
             }
+        }
+
+        if (externalCancel is not null)
+        {
+            externalCancel();
+            return;
         }
 
         // 还在排队、没有 CTS 的任务直接标记取消
@@ -203,7 +213,7 @@ public sealed class TransferManager : IAsyncDisposable
     public void Retry(string id)
     {
         var task = Find(id);
-        if (task is null)
+        if (task is null || task.IsPhonePush)
         {
             return;
         }
@@ -212,6 +222,153 @@ public sealed class TransferManager : IAsyncDisposable
         task.Error = string.Empty;
         task.State = TransferState.Queued;
         Start(task, 0);
+    }
+
+    /// <summary>
+    /// 登记一条「手机主动推送（sendRequest）」任务。实际接收由 <see cref="OShareTransferClient"/>
+    /// 在 AppHost 的接收循环里完成，不走本类的执行队列；这里只负责让传输任务页能看到进度/结果。
+    /// </summary>
+    public TransferTask TrackPhonePush(
+        string fileName,
+        string deviceId,
+        string deviceName,
+        string deviceBaseUrl,
+        string localPath,
+        long totalBytes,
+        Action cancel)
+    {
+        var task = new TransferTask
+        {
+            FileName = string.IsNullOrWhiteSpace(fileName) ? "手机发来的文件" : fileName,
+            LocalPath = localPath ?? string.Empty,
+            Direction = TransferDirection.Download,
+            DeviceId = deviceId ?? string.Empty,
+            DeviceName = string.IsNullOrWhiteSpace(deviceName) ? "手机" : deviceName,
+            DeviceBaseUrl = deviceBaseUrl ?? string.Empty,
+            TotalBytes = Math.Max(0, totalBytes),
+            UseOfficialTransfer = true,
+            IsPhonePush = true,
+            State = TransferState.Running,
+            StartedAt = DateTimeOffset.Now,
+        };
+
+        lock (_sync)
+        {
+            _known.Add(task);
+            _externalCancels[task.Id] = cancel;
+        }
+
+        UiThread.Post(() => Tasks.Insert(0, task));
+        _log.Info("Transfer", $"手机推送已记录：{LogSensitive.Text(task.FileName)}"
+                            + $"（{TransferTask.FormatSize(task.TotalBytes)}）");
+        return task;
+    }
+
+    public void UpdatePhonePush(TransferTask task, long transferred, long totalBytes, double speedBytesPerSecond)
+    {
+        UiThread.Post(() =>
+        {
+            if (task.State != TransferState.Running)
+            {
+                return;
+            }
+
+            if (totalBytes > 0)
+            {
+                task.TotalBytes = totalBytes;
+            }
+
+            task.TransferredBytes = Math.Max(0, transferred);
+            task.SpeedBytesPerSecond = Math.Max(0, speedBytesPerSecond);
+        });
+    }
+
+    public void CompletePhonePush(TransferTask task, IReadOnlyList<string> savedPaths, long totalBytes)
+    {
+        lock (_sync)
+        {
+            _externalCancels.Remove(task.Id);
+        }
+
+        var actualTotal = totalBytes;
+        if (actualTotal <= 0)
+        {
+            foreach (var path in savedPaths)
+            {
+                try
+                {
+                    var info = new FileInfo(path);
+                    if (info.Exists)
+                    {
+                        actualTotal += info.Length;
+                    }
+                }
+                catch
+                {
+                    // 统计失败不影响任务完成
+                }
+            }
+        }
+
+        UiThread.Post(() =>
+        {
+            if (savedPaths.Count == 1 && !string.IsNullOrWhiteSpace(savedPaths[0]))
+            {
+                task.LocalPath = savedPaths[0];
+                var actualName = Path.GetFileName(savedPaths[0]);
+                if (!string.IsNullOrWhiteSpace(actualName))
+                {
+                    task.FileName = actualName;
+                }
+            }
+
+            if (actualTotal > 0)
+            {
+                task.TotalBytes = actualTotal;
+            }
+
+            task.TransferredBytes = Math.Max(task.TotalBytes, task.TransferredBytes);
+            task.SpeedBytesPerSecond = 0;
+            task.State = TransferState.Completed;
+            task.FinishedAt = DateTimeOffset.Now;
+        });
+        _log.Info("Transfer", $"手机推送任务完成：{LogSensitive.Text(task.FileName)}"
+                            + $"（{savedPaths.Count} 个文件，{TransferTask.FormatSize(actualTotal)}）");
+        TaskCompleted?.Invoke(this, task);
+    }
+
+    public void FailPhonePush(TransferTask task, Exception error, bool canceled)
+    {
+        lock (_sync)
+        {
+            _externalCancels.Remove(task.Id);
+        }
+
+        UiThread.Post(() =>
+        {
+            task.SpeedBytesPerSecond = 0;
+            task.FinishedAt = DateTimeOffset.Now;
+            if (canceled)
+            {
+                task.Error = string.Empty;
+                task.State = TransferState.Canceled;
+            }
+            else
+            {
+                task.Error = Describe(error);
+                task.State = TransferState.Failed;
+            }
+        });
+
+        if (canceled)
+        {
+            _log.Info("Transfer", $"手机推送任务已取消：{LogSensitive.Text(task.FileName)}");
+        }
+        else
+        {
+            _log.Exception("Transfer", error, $"手机推送任务失败：{LogSensitive.Text(task.FileName)}");
+            TaskFailed?.Invoke(this, task);
+        }
     }
 
     public void Remove(string id)

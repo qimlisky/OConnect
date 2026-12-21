@@ -53,6 +53,13 @@ public sealed class TransferTask : ObservableObject
     /// <summary>是否走官方 OShare 传输链路（wss <c>/websocket</c> + HTTPS <c>/download</c>）。</summary>
     public bool UseOfficialTransfer { get; set; }
 
+    /// <summary>
+    /// 手机主动推送（<c>sendRequest</c>）落到本机时生成的任务：由 OShare 接收循环直接驱动，
+    /// 不进 <see cref="OConnect.Core.Transfer.TransferManager"/> 的下载执行队列，因此不支持暂停/继续/重试，
+    /// 只能取消或完成后删除。
+    /// </summary>
+    public bool IsPhonePush { get; set; }
+
     public TransferDirection Direction { get; set; }
 
     public string DeviceId { get; set; } = string.Empty;
@@ -161,9 +168,9 @@ public sealed class TransferTask : ObservableObject
 
     public bool HasError => !string.IsNullOrEmpty(Error);
 
-    public bool CanPause => State == TransferState.Running;
+    public bool CanPause => !IsPhonePush && State == TransferState.Running;
 
-    public bool CanResume => State is TransferState.Paused or TransferState.Failed;
+    public bool CanResume => !IsPhonePush && State is TransferState.Paused or TransferState.Failed;
 
     public bool CanCancel => State is TransferState.Queued or TransferState.Running or TransferState.Paused;
 
@@ -175,7 +182,7 @@ public sealed class TransferTask : ObservableObject
 
     public string CancelActionText => IsFinished ? "删除" : "取消";
 
-    public bool CanRetry => State is TransferState.Failed or TransferState.Canceled;
+    public bool CanRetry => !IsPhonePush && State is TransferState.Failed or TransferState.Canceled;
 
     public string DirectionText => Direction == TransferDirection.Upload ? "上传到手机" : "下载到电脑";
 

@@ -54,6 +54,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- scrcpy 投屏工具：和 WinUI 版一致，从仓库根 tools\scrcpy 拷到输出目录 tools\scrcpy。
+         ScrcpyService 默认按 程序目录\tools\scrcpy\scrcpy.exe 查找；二进制不进 git。 -->
+    <None Include="..\..\..\tools\scrcpy\*"
+          Link="tools\scrcpy\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          Condition="Exists('..\..\..\tools\scrcpy\scrcpy.exe')" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- FFmpeg.AutoGen 只是 C API 的托管绑定（不含原生库）；原生 dll 在下面以 Content 拷贝。 -->
     <PackageReference Include="FFmpeg.AutoGen" Version="8.1.0" />
 

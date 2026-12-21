@@ -1574,6 +1574,21 @@ public sealed class OnetChannel : IDisposable
     }
 
     /// <summary>
+    /// 设备库里的 Id 是 <c>scp-&lt;12位hex&gt;</c>，而 SCP SyncSecure / AF 认证里的 deviceId 是裸 12 位 hex。
+    /// 主动拨号前必须去掉 <c>scp-</c> 前缀，否则 KSC 会按 <c>SCP-...</c> 另建一条，手机和 PC 用不同 KSC 导致 Rc 校验失败。
+    /// </summary>
+    private static string NormalizePeerDeviceId(string deviceId)
+    {
+        var value = deviceId.Trim();
+        if (value.StartsWith("scp-", StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[4..];
+        }
+
+        return value.ToUpperInvariant();
+    }
+
+    /// <summary>
     /// 主动连对端 10152 —— 官方 PC 那条 <c>request_connect_smart</c> 的等价物。
     ///
     /// 官方的「自动连接」最后一跳就是它（devicespace core-daemon.log 2026-10-30 21:31:37）：
@@ -1661,7 +1676,7 @@ public sealed class OnetChannel : IDisposable
             // 记住对端 deviceId：主动方向的 SyncSecure 要先发，KSC 得按它落库
             if (!string.IsNullOrEmpty(peerDeviceId))
             {
-                _peerDeviceId = peerDeviceId!.ToUpperInvariant();
+                _peerDeviceId = NormalizePeerDeviceId(peerDeviceId);
             }
 
             // 只发 hello —— 官方（devicespace core-daemon 2026-10-30 21:31:37）的顺序是
@@ -3290,8 +3305,12 @@ public sealed class OnetChannel : IDisposable
     private const string PreludePortTableFrame = "001002020200383938393b0000383939303b";
 
     // #4: sid=2 的服务描述（DataBus 服务端能力）
+    // [!] WinChannelService 的 consumer agentId 必须和 RegisterWinChannelAgentAsync 用的
+    //     LocalWinChannelAgentId(0x1473) 一致。原样回放抓包 #4 里的 0x57E0 会让手机最后
+    //     看到的是 0x57E0（#10 实现清单先到、这帧后到把它覆盖），随后 op=01 用 0x1473
+    //     就被手机以 status=1「initiator 不在服务表」拒绝。
     private const string PreludeServiceFrame =
-        "0008020200000000000453747265616d5472616e73666572536572766963653b3b0002678473797374656d3a73747265616d7472616e736665723b010001000a002973797374656d3a73747265616d7472616e736665723b010000000a46696c655472616e73666572536572766963653b3b00024ae173797374656d3a66696c657472616e736665723b010001000a482373797374656d3a66696c657472616e736665723b010000000a46696c655472616e7366657252656365697665723b3b00023f726170703a756e6974652e6f706c75732e6f6e65743b010001000a18be6170703a756e6974652e6f706c75732e6f6e65743b010000000a57696e4368616e6e656c536572766963653b3b000157e06170703a6f73686172652e77696e2e6167656e743b010001000a";
+        "0008020200000000000453747265616d5472616e73666572536572766963653b3b0002678473797374656d3a73747265616d7472616e736665723b010001000a002973797374656d3a73747265616d7472616e736665723b010000000a46696c655472616e73666572536572766963653b3b00024ae173797374656d3a66696c657472616e736665723b010001000a482373797374656d3a66696c657472616e736665723b010000000a46696c655472616e7366657252656365697665723b3b00023f726170703a756e6974652e6f706c75732e6f6e65743b010001000a18be6170703a756e6974652e6f706c75732e6f6e65743b010000000a57696e4368616e6e656c536572766963653b3b000114736170703a6f73686172652e77696e2e6167656e743b010001000a";
 
     // #5: sid=1 的 agent 注册**样例**（官方 PC 抓包原文）。acceptor 0x49a8 是手机在那次连接里分配的，
     //     不能照抄 —— 每次连接手机都会重新分配（实测我们那次是 0xc495）。
@@ -3900,7 +3919,9 @@ public sealed class OnetChannel : IDisposable
                         }
 
                         _log.Warn("ONet", $"手机拒绝 WinChannelService 会话（{peer}）statusCode=0x{status:X2}"
-                                          + (af.WinAgentRetryCount > 0 ? $"，已排第 {af.WinAgentRetryCount} 次重试" : string.Empty));
+                                          + $" acceptor=0x{af.PeerWinAgentId:X4} initiator=0x{AfSession.LocalWinChannelAgentId:X4}"
+                                          + (af.WinAgentRetryCount > 0 ? $"，已排第 {af.WinAgentRetryCount} 次重试" : string.Empty)
+                                          + (string.IsNullOrEmpty(af.RspSummary) ? string.Empty : $"；RSP={af.RspSummary}"));
                     }
 
                     break;
@@ -4029,9 +4050,11 @@ public sealed class OnetChannel : IDisposable
     }
 
     /// <summary>
-    /// 官方 抓包 #10 逐字 301B：PC 的**实现清单**
-    /// （<code>00 08 02 02 00 00 00 00 00 04</code> + 四个实现 + 每个实现带 agentId 对）。
-    /// 源包 官方抓包 帧 #10，长度字段 0x012B=299（不含自身）。
+    /// 官方 抓包 #10（301B）的 PC 实现清单（<code>00 08 02 02 00 00 00 00 00 04</code> + 四个实现）。
+    /// <para>除了 WinChannelService=0x1473 与抓包一致外，FileTransferReceiver 的 consumer 改用
+    /// <see cref="AfSession.LocalConsumerAgentId"/>=0x3F72（原抓包 0x63BE 真机实测注册 853 无回应），
+    /// 与 <see cref="PreludeServiceFrame"/> 保持同一套 id；两帧无论谁后到，手机服务表里都同时有
+    /// 0x3F72（DataBus 853）和 0x1473（WinChannel），不会再互相覆盖。</para>
     /// </summary>
     private const string PcImplementationFrameHex =
         "012b0008020200000000000453747265616d5472616e73666572536572766963" +
@@ -4040,7 +4063,7 @@ public sealed class OnetChannel : IDisposable
         "696c655472616e73666572536572766963653b3b00024ae173797374656d3a66" +
         "696c657472616e736665723b010001000a482373797374656d3a66696c657472" +
         "616e736665723b010000000a46696c655472616e736665725265636569766572" +
-        "3b3b000263be6170703a756e6974652e6f706c75732e6f6e65743b010001000a" +
+        "3b3b00023f726170703a756e6974652e6f706c75732e6f6e65743b010001000a" +
         "18be6170703a756e6974652e6f706c75732e6f6e65743b010000000a57696e43" +
         "68616e6e656c536572766963653b3b000114736170703a6f73686172652e7769" +
         "6e2e6167656e743b010001000a";

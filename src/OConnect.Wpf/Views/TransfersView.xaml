@@ -138,7 +138,7 @@
                     </ItemsControl>
                 </ScrollViewer>
 
-                <TextBlock Text="还没有传输任务：到「文件」页选择文件下载，或上传本机文件到手机，任务会出现在这里。"
+                <TextBlock Text="还没有传输任务：到「文件」页选择文件下载、上传本机文件到手机，或从手机发送文件到电脑，任务会出现在这里。"
                            TextWrapping="Wrap" Margin="0,8,0,0" VerticalAlignment="Top">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">

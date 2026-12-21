@@ -193,7 +193,16 @@ public sealed class PeerKscStore
 
     private static bool IsUsable(PeerKsc entry) => entry.Ksc.Length == 32 && entry.Alias.Length == 12;
 
-    private static string Normalize(string deviceId) => deviceId.Trim().ToUpperInvariant();
+    private static string Normalize(string deviceId)
+    {
+        var value = deviceId.Trim();
+        if (value.StartsWith("scp-", StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[4..];
+        }
+
+        return value.ToUpperInvariant();
+    }
 
     private void Load()
     {
@@ -234,7 +243,14 @@ public sealed class PeerKscStore
                     // 旧版本文件里没有 confirmedAt：这些记录都是当年真实跑通过的老对端，
                     // 直接按「已确认」处理 —— 否则升级后第一次重连还会被当首次、再弹一次授权。
                     entry.ConfirmedAt ??= entry.CreatedAt == default ? DateTimeOffset.Now : entry.CreatedAt;
-                    _peers[Normalize(entry.DeviceId)] = entry;
+                    var key = Normalize(entry.DeviceId);
+                    // 归一化后同一台手机可能出现 scp-<hex> 和裸 <hex> 两条重复记录：保留较新的一条，
+                    // 避免两条不同 KSC 交替下发给手机。
+                    entry.DeviceId = key;
+                    if (!_peers.TryGetValue(key, out var existing) || entry.CreatedAt >= existing.CreatedAt)
+                    {
+                        _peers[key] = entry;
+                    }
                 }
             }
 
