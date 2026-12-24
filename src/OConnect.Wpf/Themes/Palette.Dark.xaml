@@ -3,7 +3,7 @@
 
     <!--
         深色调色板。取色照 Arke 的 DARK：#101012 底、#18191B 纸面、#222326 浮层，
-        墨色 #CDD0D5（不是纯白，窗口更安静，只有重点亮起来），信号色 orange-400 #FB923C。
+        墨色 #CDD0D5（不是纯白，窗口更安静，只有重点亮起来），信号色默认蓝 #2E7CF6。
         文字/线/交互层同样是「墨色 + 透明度」：次要 77%、三级 58%、线 8%、交互 4.5%、信号淡底 10%。
     -->
 
@@ -24,14 +24,14 @@
     <SolidColorBrush x:Key="TextPrimaryBrush"    Color="#FFCDD0D5" />
     <SolidColorBrush x:Key="TextSecondaryBrush"  Color="#C4CDD0D5" />
     <SolidColorBrush x:Key="TextTertiaryBrush"   Color="#94CDD0D5" />
-    <SolidColorBrush x:Key="TextOnAccentBrush"   Color="#FF1A0F0A" />
+    <SolidColorBrush x:Key="TextOnAccentBrush"   Color="#FFFFFFFF" />
 
-    <!-- 强调色（signal） -->
-    <SolidColorBrush x:Key="AccentBrush"         Color="#FFFB923C" />
-    <SolidColorBrush x:Key="AccentHoverBrush"    Color="#FFFDA75C" />
-    <SolidColorBrush x:Key="AccentPressedBrush"  Color="#FFE2803A" />
-    <SolidColorBrush x:Key="AccentSoftBrush"     Color="#1AFB923C" />
-    <SolidColorBrush x:Key="AccentSoftHoverBrush" Color="#2EFB923C" />
+    <!-- 强调色（signal）：默认蓝 -->
+    <SolidColorBrush x:Key="AccentBrush"         Color="#FF2E7CF6" />
+    <SolidColorBrush x:Key="AccentHoverBrush"    Color="#FF4B8EF7" />
+    <SolidColorBrush x:Key="AccentPressedBrush"  Color="#FF286BD4" />
+    <SolidColorBrush x:Key="AccentSoftBrush"     Color="#1F2E7CF6" />
+    <SolidColorBrush x:Key="AccentSoftHoverBrush" Color="#332E7CF6" />
 
     <!-- 交互层（墨色叠加，不引入新色相） -->
     <SolidColorBrush x:Key="NavHoverBrush"       Color="#0CCDD0D5" />

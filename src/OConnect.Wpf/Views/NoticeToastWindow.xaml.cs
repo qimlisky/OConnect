@@ -7,7 +7,7 @@ using System.Windows.Threading;
 
 namespace OConnect.Wpf.Views;
 
-/// <summary>手机通知浮层：右下角一张卡片，多条排队，点一下打开通知页。</summary>
+/// <summary>手机通知浮层：右下角一张卡片，多条排队；点卡片任意位置关闭当前这条（不跳通知页）。</summary>
 public partial class NoticeToastWindow : Window
 {
     /// <summary>排队上限：手机推得太猛时只保留最新的，避免队列无限涨、内存跟着涨。</summary>
@@ -18,9 +18,6 @@ public partial class NoticeToastWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(5) };
     private int _seconds = 5;
     private bool _disposed;
-
-    /// <summary>这条是不是「设置页的样式预览」：预览点一下只关掉，不跳通知页。</summary>
-    private bool _isPreview;
 
     /// <summary>卡片背景不透明度（1 = 实心），由 Show 的 backdrop 参数决定。</summary>
     private double _backdrop = 1.0;
@@ -68,22 +65,15 @@ public partial class NoticeToastWindow : Window
         IconImage.Clip = new EllipseGeometry(new Point(9, 9), 9, 9);
         MouseLeftButtonUp += (_, e) =>
         {
-            // 小叉是按钮，点它只关这一条；别顺手把通知页也打开。
+            // 小叉是按钮，交给 OnCloseClicked；卡片其余区域点任意位置都只关闭当前这条，
+            // 不进通知页、不切换主窗口分区。
             if (IsInsideButton(e.OriginalSource))
             {
                 return;
             }
 
-            Hide();
-            if (_isPreview)
-            {
-                return;
-            }
-
-            if (Application.Current.MainWindow is Shell.ShellWindow shell)
-            {
-                shell.ShowPage("notifications");
-            }
+            e.Handled = true;
+            Next();
         };
 
         // 显示器缩放变了（换屏 / 改缩放），右下角贴边要按新 DPI 重算，不然会压到任务栏
@@ -125,7 +115,6 @@ public partial class NoticeToastWindow : Window
             _current = new NoticeToastWindow();
         }
 
-        _current._isPreview = false;
         _current._autoHeightBeta = autoHeightBeta;
         _current._maxHeight = Math.Clamp(maxHeight, MinBetaMaxHeight, MaxBetaMaxHeight);
         _current.ApplyBackdrop(backdrop);
@@ -144,7 +133,6 @@ public partial class NoticeToastWindow : Window
             _current = new NoticeToastWindow();
         }
 
-        _current._isPreview = true;
         _current._autoHeightBeta = autoHeightBeta;
         _current._maxHeight = Math.Clamp(maxHeight, MinBetaMaxHeight, MaxBetaMaxHeight);
         _current.ApplyBackdrop(backdrop);

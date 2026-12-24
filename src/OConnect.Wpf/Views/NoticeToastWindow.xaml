@@ -65,7 +65,7 @@
                 Background="{DynamicResource FlyoutBrush}" BorderBrush="{DynamicResource WindowStrokeBrush}"
                 BorderThickness="1" CornerRadius="10" Padding="14,11">
             <StackPanel VerticalAlignment="Top">
-                <!-- 顶行：应用小图标 → 应用名/手机通知 → 右对齐「查看全部」 → 最右端关闭小叉 -->
+                <!-- 顶行：应用小图标 → 应用名/手机通知 → 右对齐提示（点击任意处关闭） → 最右端关闭小叉 -->
                 <Grid Margin="0,0,0,7">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -85,7 +85,7 @@
                     <TextBlock x:Name="AppText" Grid.Column="1" Text="手机通知" Style="{StaticResource Caption}"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="120" />
 
-                    <TextBlock Grid.Column="2" Text="查看全部" Style="{StaticResource Caption}"
+                    <TextBlock Grid.Column="2" Text="点击关闭" Style="{StaticResource Caption}"
                                HorizontalAlignment="Right" Opacity="0.7" VerticalAlignment="Center" />
 
                     <Button x:Name="CloseButton" Grid.Column="3" Style="{StaticResource ToastClose}"

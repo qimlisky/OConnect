@@ -117,7 +117,7 @@ public sealed class AppHost : IAsyncDisposable
         Log.AttachFile(AppPaths.LogDirectory);
 
         Settings = new SettingsService(Log);
-        Lan = new LanLinkService(Log, Settings, Notifications);
+        Lan = new LanLinkService(Log, Settings, Notifications, QueuePhoneNotification);
         Adb = new AdbService(Log);
         Identities = new DeviceIdentityStore(Log);
         Devices = new DeviceStore(Log, Identities);
@@ -1679,11 +1679,25 @@ public sealed class AppHost : IAsyncDisposable
             return;
         }
 
+        // 先记住见过的应用（即使后面被屏蔽/静音也记），通知页的应用过滤列表才能列全。
+        var appKey = NoticeAppKey(item);
+        RememberNoticeApp(appKey, item.DisplayAppName);
+
+        // 黑名单 / 白名单：被过滤的应用完全不通知（不进列表、不弹窗、不响铃）。
+        if (IsNoticeFilteredByApp(item))
+        {
+            var modeName = string.Equals(Settings.Current.NoticeFilterMode, NoticeFilterModes.Whitelist,
+                StringComparison.OrdinalIgnoreCase) ? "白名单" : "黑名单";
+            Log.Info("Notice", $"[FILTER] 按{modeName}丢弃：{LogSensitive.Text(item.AppName)}"
+                               + $"（{LogSensitive.Text(appKey)}） / {LogSensitive.Text(item.DisplayTitle)}");
+            return;
+        }
+
         // [!] 10152、46999 两条通道和 OnetChannel.NotificationSink 会各投递一次同一条通知；
         //     列表只保留本轮第一条，避免手机每 10 秒整份重推的快照堆出重复项。
         //     静音只影响弹窗/声音，不影响列表（和设置页说明一致）。
         // 图标先瘦身：按应用共享一份 96px PNG，列表 200 条不再各挂几百 KB 的原图。
-        item.IconBytes = NoticeIcons.Slim(NoticeAppKey(item), item.IconBytes);
+        item.IconBytes = NoticeIcons.Slim(appKey, item.IconBytes);
 
         var listKey = NoticeKey(item);
         lock (_seenNoticeGate)
@@ -1711,7 +1725,6 @@ public sealed class AppHost : IAsyncDisposable
             return;
         }
 
-        var appKey = NoticeAppKey(item);
         if (IsNoticeMuted(appKey))
         {
             Log.Info("Notice", $"按设置跳过 {LogSensitive.Text(item.AppName)}（{LogSensitive.Text(appKey)}）的通知：{LogSensitive.Text(item.DisplayTitle)}");
@@ -2097,14 +2110,41 @@ public sealed class AppHost : IAsyncDisposable
     }
 
     /// <summary>
+    /// 黑名单 / 白名单过滤：返回 true = 这条通知完全不通知。
+    /// 同时按包名、应用名和组合 key 匹配，避免手机上给了包名而清单里存的是应用名时漏拦。
+    /// </summary>
+    private bool IsNoticeFilteredByApp(NotificationItem item)
+    {
+        var settings = Settings.Current;
+        var list = settings.NoticeFilterApps;
+        if (list is null || list.Count == 0)
+        {
+            // 黑名单空 = 全部通知；白名单空 = 全部不通知。
+            return string.Equals(settings.NoticeFilterMode, NoticeFilterModes.Whitelist,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        var appKey = NoticeAppKey(item);
+        var packageName = item.PackageName?.Trim() ?? string.Empty;
+        var appName = item.AppName?.Trim() ?? string.Empty;
+        var listed = list.Any(k =>
+            string.Equals(k, appKey, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrEmpty(packageName)
+                && string.Equals(k, packageName, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrEmpty(appName)
+                && string.Equals(k, appName, StringComparison.OrdinalIgnoreCase)));
+
+        var whitelist = string.Equals(settings.NoticeFilterMode, NoticeFilterModes.Whitelist,
+            StringComparison.OrdinalIgnoreCase);
+        return whitelist ? !listed : listed;
+    }
+
+    /// <summary>
     /// 通知准入：按应用记录 + 24 小时判重。返回 false 表示这条是手机快照重推的旧通知，
     /// 不再进列表，也不弹。静音判断由调用方单独做，保证「静音仍进列表」。
     /// </summary>
     private bool AcceptNotice(NotificationItem item)
     {
-        var appKey = NoticeAppKey(item);
-        RememberNoticeApp(appKey, item.DisplayAppName);
-
         EnsureSeenLoaded();
         var key = NoticeKey(item);
         var now = DateTimeOffset.Now;
@@ -2248,25 +2288,48 @@ public sealed class AppHost : IAsyncDisposable
             Log.Info("Notice", $"[全屏] 不弹提示：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}");
             return;
         }
-        // Win11 上「系统通知」这条托盘气泡路对普通桌面进程不可靠：Shell_NotifyIcon
-        // 返回成功、屏幕上什么都不出现（#318 的现场，今天 20:04 重编后又复现了一次
-        // “通知直接不通知”）。宁可少一种形态，也不能让用户以为通知坏了：
-        // Win11 一律退回自绘浮层，Win10 才真正走系统气泡。
+        // 系统通知优先走真 Windows Toast（进入通知中心，锁屏/勿扰跟随系统）。
+        // 只有 Toast 通道没注册成功时，才退回旧通道：
+        // - Win10 用托盘气泡；
+        // - Win11 气泡不可见（#318），直接退回自绘浮层，至少屏幕上有东西。
         var isWin11 = Environment.OSVersion.Version.Build >= 22000;
-        var useOverlay = Settings.Current.NoticeToastOverlay
-                         || BalloonPresenter is null
-                         || isWin11;
+        var useSystemNotice = !Settings.Current.NoticeToastOverlay;
 
-        if (!useOverlay)
+        if (useSystemNotice)
         {
-            BalloonPresenter!(title, body, null);
-            Log.Info("Notice", $"[NOTICE] 系统通知：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}");
-            return;
-        }
+            if (WindowsToastNotice.IsAvailable
+                && WindowsToastNotice.Show(title, body, icon, () =>
+                {
+                    // Toast 在后台发送失败：投回 UI 线程用自绘浮层兜底，不能静默丢掉。
+                    UiThread.Post(() =>
+                    {
+                        try
+                        {
+                            OConnect.Wpf.Views.NoticeToastWindow.Show(
+                                title, body, Settings.Current.NoticeToastSeconds, icon, appName, backdrop,
+                                Settings.Current.NoticeToastAutoHeightBeta,
+                                Settings.Current.NoticeToastMaxHeight);
+                            Log.Warn("Notice", $"[NOTICE] Toast 发送失败，已退回自绘浮层：{LogSensitive.Text(title)}");
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Exception("Notice", ex, "Toast 失败后自绘浮层显示失败");
+                        }
+                    });
+                }))
+            {
+                Log.Info("Notice", $"[NOTICE] 系统 Toast：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}");
+                return;
+            }
 
-        if (!Settings.Current.NoticeToastOverlay && isWin11)
-        {
-            Log.Warn("Notice", "Win11 的系统通知通道不可见，已自动退回自绘浮层");
+            if (!isWin11 && BalloonPresenter is not null)
+            {
+                BalloonPresenter!(title, body, null);
+                Log.Info("Notice", $"[NOTICE] 系统托盘气泡：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}");
+                return;
+            }
+
+            Log.Warn("Notice", "Windows Toast 通道不可用，已自动退回自绘浮层");
         }
 
         OConnect.Wpf.Views.NoticeToastWindow.Show(
@@ -2400,6 +2463,35 @@ public sealed class AppHost : IAsyncDisposable
     {
         EnsureSeenLoaded();
         return _seenNoticeApps!;
+    }
+
+    /// <summary>通知页用：切换某应用是否加入黑/白名单。返回 true = 现在在清单内。</summary>
+    public bool ToggleNoticeFilterApp(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return false;
+        }
+
+        key = key.Trim();
+        var listed = false;
+        Settings.Update(s =>
+        {
+            s.NoticeFilterApps ??= new();
+            var hit = s.NoticeFilterApps.FirstOrDefault(
+                m => string.Equals(m, key, StringComparison.OrdinalIgnoreCase));
+            if (hit is null)
+            {
+                s.NoticeFilterApps.Add(key);
+                listed = true;
+            }
+            else
+            {
+                s.NoticeFilterApps.Remove(hit);
+            }
+        });
+
+        return listed;
     }
 
     /// <summary>通知页用：切换某应用是否静音。</summary>

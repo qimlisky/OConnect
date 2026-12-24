@@ -39,7 +39,7 @@ public sealed class LanLinkService : IAsyncDisposable
     private readonly LogService _log;
     private readonly SettingsService _settings;
     private readonly NotificationCenter _notifications;
-    private readonly Func<NotificationItem, bool>? _noticeFilter;
+    private readonly Action<NotificationItem>? _noticeHandler;
     private readonly HttpClient _http;
 
     private HttpMiniServer? _server;
@@ -47,20 +47,20 @@ public sealed class LanLinkService : IAsyncDisposable
     private DateTimeOffset _clipboardUpdatedAt = DateTimeOffset.MinValue;
 
     /// <summary>
-    /// <paramref name="noticeFilter"/> 是通知上屏前的闸门（按应用静音 + 「提醒过就不再提醒」），
-    /// 由 App 层注入 —— 这样局域网 HTTP 这条老路径和 DataBus 那条走完全相同的规则。
-    /// 返回 false = 这条通知丢弃（HTTP 仍然回 ok，避免对端重试）。
+    /// <paramref name="noticeHandler"/> 是通知统一入口（应用名归一化、黑/白名单、静音、
+    /// 24 小时判重、入列表和弹窗），由 App 层注入 —— 这样局域网 HTTP 这条老路径和
+    /// DataBus 那条走完全相同的规则。
     /// </summary>
     public LanLinkService(
         LogService log,
         SettingsService settings,
         NotificationCenter notifications,
-        Func<NotificationItem, bool>? noticeFilter = null)
+        Action<NotificationItem>? noticeHandler = null)
     {
         _log = log;
         _settings = settings;
         _notifications = notifications;
-        _noticeFilter = noticeFilter;
+        _noticeHandler = noticeHandler;
 
         _http = new HttpClient
         {
@@ -469,10 +469,11 @@ public sealed class LanLinkService : IAsyncDisposable
                     item.PostedAt = DateTimeOffset.Now;
                 }
 
-                // 和 DataBus 那条完全相同的闸门（应用静音 / 24 小时内提醒过的不再提醒）。
-                if (_noticeFilter is not null && !_noticeFilter(item))
+                // 交给 App 层统一入口：黑/白名单、静音、判重、入列表和弹窗都走同一套规则。
+                if (_noticeHandler is not null)
                 {
-                    ctx.WriteJson(200, new { ok = true, ignored = true });
+                    _noticeHandler(item);
+                    ctx.WriteJson(200, new { ok = true });
                     return;
                 }
 

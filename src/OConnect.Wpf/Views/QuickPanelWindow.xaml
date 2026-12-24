@@ -146,7 +146,7 @@
                 </Grid>
 
                 <!-- 状态灯 -->
-                <Border Style="{StaticResource Card}" CornerRadius="12" Padding="14,10" Margin="0,10,0,0">
+                <Border x:Name="StatusCard" Style="{StaticResource Card}" CornerRadius="12" Padding="14,10" Margin="0,10,0,0">
                     <StackPanel>
                         <TextBlock Text="连接状态" FontSize="12"
                                    Foreground="{DynamicResource TextSecondaryBrush}" />
@@ -482,7 +482,7 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                        <Grid x:Name="EarbudsBackRow" Grid.Row="0" Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -506,7 +506,7 @@
                     </Grid>
                 </Grid>
 
-                <TextBlock Text="拖动顶部可移动 · Esc 收起" FontSize="11" HorizontalAlignment="Center"
+                <TextBlock x:Name="FooterHint" Text="拖动顶部可移动 · Esc 收起" FontSize="11" HorizontalAlignment="Center"
                            Margin="0,10,0,0"
                            Foreground="{DynamicResource TextTertiaryBrush}" />
             </StackPanel>

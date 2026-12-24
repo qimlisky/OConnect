@@ -78,6 +78,20 @@ public sealed class ScpDiscovery : IDisposable
     private Task? _queryLoop;
     private Task? _announceLoop;
 
+    /// <summary>TCP 10150 发现服务同时在处理的连接上限（防止连接洪泛占满线程/socket）。</summary>
+    private const int MaxTcpProbeConcurrent = 32;
+
+    /// <summary>同一来源 IP 同时占用的 10150 处理槽上限（正常发现/探测远低于此值）。</summary>
+    private const int MaxTcpProbePerIp = 4;
+
+    /// <summary>TCP 10150 单条连接等待首包的最长时间；超时立即关闭。</summary>
+    private static readonly TimeSpan TcpProbeReadTimeout = TimeSpan.FromSeconds(3);
+
+    private readonly object _tcpProbeGate = new();
+    private readonly Dictionary<string, int> _tcpProbeActiveByIp = new(StringComparer.OrdinalIgnoreCase);
+    private int _tcpProbeActive;
+    private long _lastTcpProbeLimitLogTicks;
+
     /// <summary>是否周期性主动发 ANNOUNCE（默认开）。</summary>
     /// <remarks>
     /// 原来只「应答 QUERY」不发 ANNOUNCE：手机一旦不回 QUERY，我们就永远不被看见。
@@ -594,7 +608,24 @@ public sealed class ScpDiscovery : IDisposable
             try
             {
                 client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
-                _ = Task.Run(() => HandleTcpProbeAsync(client, ct), ct);
+                var peerIp = client.Client.RemoteEndPoint is IPEndPoint peer
+                    ? NormalizeAddress(peer.Address.MapToIPv4().ToString())
+                    : "?";
+                if (!TryEnterTcpProbe(peerIp, out var rejectReason))
+                {
+                    var now = DateTime.UtcNow.Ticks;
+                    if (now - _lastTcpProbeLimitLogTicks > TimeSpan.TicksPerSecond * 10)
+                    {
+                        _lastTcpProbeLimitLogTicks = now;
+                        Log?.Invoke(this, $"TCP {DiscoveryPort} 拒收 {peerIp}：{rejectReason}");
+                    }
+
+                    try { client.Close(); } catch { /* 刚拒收的连接 */ }
+                    continue;
+                }
+
+                // 不用 ct 作为 Task.Run 的取消令牌：避免 accept 后刚好取消导致任务不执行、槽位/client 泄漏。
+                _ = Task.Run(() => HandleTcpProbeAsync(client, peerIp, ct), CancellationToken.None);
             }
             catch (OperationCanceledException)
             {
@@ -613,30 +644,91 @@ public sealed class ScpDiscovery : IDisposable
         }
     }
 
-    private async Task HandleTcpProbeAsync(TcpClient client, CancellationToken ct)
+    private bool TryEnterTcpProbe(string peerIp, out string rejectReason)
     {
-        using (client)
+        lock (_tcpProbeGate)
         {
-            try
+            if (_tcpProbeActive >= MaxTcpProbeConcurrent)
             {
-                client.ReceiveTimeout = 3000;
-                using var stream = client.GetStream();
-                var buffer = new byte[4096];
-                var read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
-                if (read <= 0)
-                {
-                    return;
-                }
+                rejectReason = $"并发处理已达上限 {MaxTcpProbeConcurrent}";
+                return false;
+            }
 
-                var text = Encoding.UTF8.GetString(buffer, 0, read);
-                var endpoint = client.Client.RemoteEndPoint as IPEndPoint;
-                var address = endpoint?.Address.MapToIPv4().ToString() ?? string.Empty;
-                HandleMessage(text, address, endpoint?.Port ?? 0, stream);
-            }
-            catch (Exception ex)
+            _tcpProbeActiveByIp.TryGetValue(peerIp, out var perIp);
+            if (perIp >= MaxTcpProbePerIp)
             {
-                Log?.Invoke(this, $"TCP 探测处理异常：{ex.GetType().Name}: {ex.Message}");
+                rejectReason = $"同 IP 并发处理已达上限 {MaxTcpProbePerIp}";
+                return false;
             }
+
+            _tcpProbeActiveByIp[peerIp] = perIp + 1;
+            _tcpProbeActive++;
+            rejectReason = string.Empty;
+            return true;
+        }
+    }
+
+    private void ExitTcpProbe(string peerIp)
+    {
+        lock (_tcpProbeGate)
+        {
+            if (_tcpProbeActive > 0)
+            {
+                _tcpProbeActive--;
+            }
+
+            if (_tcpProbeActiveByIp.TryGetValue(peerIp, out var perIp))
+            {
+                if (perIp <= 1)
+                {
+                    _tcpProbeActiveByIp.Remove(peerIp);
+                }
+                else
+                {
+                    _tcpProbeActiveByIp[peerIp] = perIp - 1;
+                }
+            }
+        }
+    }
+
+    private async Task HandleTcpProbeAsync(TcpClient client, string peerIp, CancellationToken ct)
+    {
+        try
+        {
+            using (client)
+            {
+                try
+                {
+                    client.NoDelay = true;
+                    client.SendTimeout = (int)TcpProbeReadTimeout.TotalMilliseconds;
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TcpProbeReadTimeout);
+                    using var stream = client.GetStream();
+                    var buffer = new byte[4096];
+                    var read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
+                    if (read <= 0)
+                    {
+                        return;
+                    }
+
+                    var text = Encoding.UTF8.GetString(buffer, 0, read);
+                    var endpoint = client.Client.RemoteEndPoint as IPEndPoint;
+                    var address = endpoint?.Address.MapToIPv4().ToString() ?? peerIp;
+                    HandleMessage(text, address, endpoint?.Port ?? 0, stream);
+                }
+                catch (OperationCanceledException)
+                {
+                    // 3s 内没发首包 / 服务正在停止：静默关闭，不记异常日志。
+                }
+                catch (Exception ex)
+                {
+                    Log?.Invoke(this, $"TCP 探测处理异常（{peerIp}）：{ex.GetType().Name}: {ex.Message}");
+                }
+            }
+        }
+        finally
+        {
+            ExitTcpProbe(peerIp);
         }
     }
 

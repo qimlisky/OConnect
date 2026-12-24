@@ -185,6 +185,20 @@ public sealed class AppSettings
     /// </summary>
     public List<string> NoticeMutedApps { get; set; } = new();
 
+    /// <summary>
+    /// 通知应用过滤模式：<see cref="NoticeFilterModes.Blacklist"/>（默认，清单内应用不通知）
+    /// 或 <see cref="NoticeFilterModes.Whitelist"/>（只通知清单内应用）。
+    /// 「不通知」= 不进通知列表、不弹提示、不响提示音；与 <see cref="NoticeMutedApps"/> 的
+    /// 「静音但仍进列表」是两套规则。
+    /// </summary>
+    public string NoticeFilterMode { get; set; } = NoticeFilterModes.Blacklist;
+
+    /// <summary>
+    /// 通知过滤应用清单（key 同样是包名优先、退化成应用名）。
+    /// 黑名单模式下清单内应用不通知；白名单模式下只有清单内应用通知。
+    /// </summary>
+    public List<string> NoticeFilterApps { get; set; } = new();
+
     /// <summary>主题：System / Light / Dark。</summary>
     public string Theme { get; set; } = "System";
 
@@ -337,7 +351,20 @@ public sealed class AppSettings
         // 只保存警告和错误，Info 不落盘；要某个模块的 Info 由用户在设置页勾。
         LogSaveCategories ??= new();
 
-        // 被关掉的应用列表：老配置没有这个键 → 空 = 全部接收；顺手去空、去重。
+        // 通知黑名单 / 白名单：老配置没有这些键 → 默认黑名单空表 = 全部通知；顺手去空、去重。
+        NoticeFilterMode = string.Equals(NoticeFilterMode, NoticeFilterModes.Whitelist, StringComparison.OrdinalIgnoreCase)
+            ? NoticeFilterModes.Whitelist
+            : NoticeFilterModes.Blacklist;
+        NoticeFilterApps ??= new();
+        if (NoticeFilterApps.Count > 0)
+        {
+            NoticeFilterApps = NoticeFilterApps
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Select(k => k.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
         NoticeMutedApps ??= new();
         if (NoticeMutedApps.Count > 0)
         {
@@ -506,6 +533,16 @@ public sealed class AppSettings
             return false;
         }
     }
+}
+
+/// <summary>通知应用过滤模式，存进 settings.json 的 <see cref="AppSettings.NoticeFilterMode"/>。</summary>
+public static class NoticeFilterModes
+{
+    /// <summary>黑名单（默认）：清单里的应用不通知，其余正常通知。</summary>
+    public const string Blacklist = "Blacklist";
+
+    /// <summary>白名单：只通知清单里的应用，其余全部不通知。</summary>
+    public const string Whitelist = "Whitelist";
 }
 
 /// <summary>连接方式常量，存进 settings.json 的 <see cref="AppSettings.ConnectionMode"/>。</summary>

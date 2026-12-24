@@ -50,14 +50,113 @@ public sealed class OnetChannel : IDisposable
     /// <summary>单实例并发连接上限（正常手机主通道 + DataBus + 偶发重试远低于此值，仅防局域网连接洪泛）。</summary>
     private const int MaxConcurrentClients = 64;
 
+    /// <summary>
+    /// 未认证入站连接的总槽位上限。已认证会话不占这些槽，最多 12 条未认证连接也就无法占满 64 条总连接；
+    /// 到上限时回收最早一条未认证连接，保证手机的新连接永远能进来。
+    /// </summary>
+    private const int MaxPreAuthClients = 12;
+
+    /// <summary>同一来源 IP 同时允许的未认证入站连接数（正常手机主通道/重连远低于此值）。</summary>
+    private const int MaxPreAuthPerIp = 2;
+
     /// <summary>入站连接完成首轮握手（ONet 首帧或 DataBus 首包）的最长时间。</summary>
     private static readonly TimeSpan InboundHandshakeTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>尚未完成首轮握手的入站连接；超时后强制关闭。</summary>
     private readonly ConcurrentDictionary<TcpClient, byte> _inboundHandshakes = new();
 
+    /// <summary>未认证入站连接登记（只含尚未通过 SCP/AF 校验的连接；认证成功或断开即移出）。</summary>
+    private sealed class PreAuthSlot
+    {
+        public string PeerIp = string.Empty;
+        public long AcceptedTicks;
+    }
+
+    private readonly object _preAuthLock = new();
+    private readonly Dictionary<TcpClient, PreAuthSlot> _preAuthClients = new();
+    private readonly Dictionary<string, int> _preAuthByIp = new(StringComparer.OrdinalIgnoreCase);
+
     private long _lastConnectionLimitLogTicks;
     private long _lastHandshakeTimeoutLogTicks;
+    private long _lastPreAuthLimitLogTicks;
+
+    /// <summary>
+    /// 每条连接自己的 SCP/ONet 握手状态。
+    /// <para>以前这些字段全挂在实例上，未认证连接只要连进来就能覆盖正在正常握手的手机状态；
+    /// 现在按连接隔离，未认证连接之间、未认证与已认证会话之间互不影响。</para>
+    /// </summary>
+    private sealed class ScpSessionState
+    {
+        public string PeerIp = string.Empty;
+        public byte MyDirection = 0x34;
+        public bool ClientMode;
+        public int OutgoingLinkType = -1;
+        public string? PeerDeviceId;
+        public string? PeerDeviceName;
+        public string? PeerModelId;
+        public bool Trusted;
+        public bool CountedAsTrusted;
+        public int HelloReplied;
+        public int PeerHelloSeen;
+        public int SyncSent;
+        public int ClientInitSent;
+        public int ClientSecureSent;
+        public int PeerWasPaired;
+        public int UnknownPlainLogs;
+        public byte[]? ClientFinishData;
+        public int ScpResponded;
+        public byte[]? ScpPrivate;
+        public byte[] ScpServerPublicX = Array.Empty<byte>();
+        public byte[] ScpServerPublicY = Array.Empty<byte>();
+        public byte[]? ScpClientRandom;
+        public byte[]? ScpClientPublic;
+        public byte[]? ScpServerRandom;
+        public byte[]? ScpClientInitData;
+        public byte[]? ScpServerInitData;
+        public ScpCrypto.ScpMaterial? ScpMaterial;
+        public readonly List<(byte Direction, byte[] Payload)> ScpCipherFrames = new();
+        public byte[]? ScpIvSpec;
+        public byte[]? ScpChannelKey;
+        public bool ScpSolved;
+
+        public int EffectiveLinkType => OutgoingLinkType >= 0 ? OutgoingLinkType : OnetCodec.SyncLinkType;
+        public byte CipherDirection => (byte)(MyDirection | 0x08);
+        public byte InteractDirection => (byte)(CipherDirection | 0x01);
+
+        /// <summary>收到本轮第一条 ONet 帧时复位握手状态；保留端点、方向、主动拨号的角色与 deviceId。</summary>
+        public void ResetHandshake()
+        {
+            if (ScpPrivate is not null)
+            {
+                Array.Clear(ScpPrivate);
+            }
+
+            HelloReplied = 0;
+            ScpResponded = 0;
+            ScpPrivate = null;
+            ScpServerPublicX = Array.Empty<byte>();
+            ScpServerPublicY = Array.Empty<byte>();
+            ScpClientRandom = null;
+            ScpClientPublic = null;
+            ScpServerRandom = null;
+            ScpServerInitData = null;
+            ScpMaterial = null;
+            ScpIvSpec = null;
+            ScpChannelKey = null;
+            ScpCipherFrames.Clear();
+            ScpSolved = false;
+
+            PeerHelloSeen = 0;
+            SyncSent = 0;
+            ClientInitSent = 0;
+            ClientSecureSent = 0;
+            PeerWasPaired = 0;
+            UnknownPlainLogs = 0;
+            ClientFinishData = null;
+            PeerDeviceName = null;
+            PeerModelId = null;
+        }
+    }
 
     /// <summary>
     /// 用户显式断开过的对端（归一化 IP）。在名单里时**拒收它主动连进来**：
@@ -664,79 +763,12 @@ public sealed class OnetChannel : IDisposable
     /// </summary>
     public string LocalDeviceId { get; set; } = "000000000000";
 
-    /// <summary>连接建立后是否自动回过 hello。</summary>
-    private int _helloReplied;
-
     /// <summary>
     /// 主动方向「已发 interact hello」的时刻。用它量 accept/reject 的延迟，判断手机走的是哪条分支：
     /// 免交互分支（<c>keyType==2</c>）在 1 秒内就回；弹窗分支要等用户点，通常 2s 以上，
     /// 超时则整整 20s（<c>sg/g0.java</c> 的 <c>m10.n2.c(20000L, …)</c>）后回 reject。
     /// </summary>
     private long _interactHelloSentUtc;
-
-    /// <summary>
-    /// 本端帧的第 2 字节（方向位）。**实测语义是「谁是 TCP 发起方」**，不是「谁是手机」：
-    ///   - 手机拨我们时，手机发的每一帧（含密文 0x38/0x39）都是 0x30 系（见 2026-11-01 日志
-    ///     `帧 dir=0x30 len=49（密文）…`），我们回 0x34 系 —— 全链能走通；
-    ///   - 官方 PC 拨手机时，PC 侧抓包是 0x30。
-    /// 所以主动拨号必须把方向位翻成 0x30，否则手机会把我们的帧当成「对面回给我的」直接丢掉
-    /// （现象：TCP 连上、对端一声不吭）。
-    /// </summary>
-    private byte _myDirection = 0x34;
-
-    /// <summary>密文方向位：明文方向位 | 0x08 —— 应答方 0x34→0x3C，发起方 0x30→0x38。</summary>
-    private byte MyCipherDirection => (byte)(_myDirection | 0x08);
-
-    /// <summary>
-    /// interact 文本帧方向位 = 密文方向位 | 0x01（交互位）。
-    /// <para>
-    /// 位语义（抓包 + 反编译 <c>ScpPacket.MainHeader</c> 交叉验证）：
-    /// 高 4 位 = 版本 3（0x30）；bit0(0x01)=交互文本帧（interact hello/accept/reject）；
-    /// bit2(0x04)=isServer；bit3(0x08)=isPayloadEncrypted。
-    /// </para>
-    /// <para>
-    /// 实测：手机的 interact hello 恒为 <c>0x39</c>（0x30|0x08|0x01），我方回 accept 用
-    /// <c>0x35</c>（0x34|0x01）手机认；而我方主动拨号时 interact hello 误用 <c>0x38</c>
-    /// （缺 0x01）—— 手机把裸 ASCII 当 ScpWrapData protobuf 解析失败后**静默丢弃**，
-    /// 12s 等不到 accept（2026-11-01 16:38~17:16 共 60+ 轮实测）。
-    /// 所以 interact 文本帧必须带 0x01，SyncSecure 等 protobuf 帧则不能带。
-    /// </para>
-    /// </summary>
-    private byte MyInteractDirection => (byte)(MyCipherDirection | 0x01);
-
-    /// <summary>这条连接是我们主动拨出去的（SCP 里我们是 client，ClientInit 得由我们发）。</summary>
-    private bool _clientMode;
-
-    /// <summary>
-    /// 本次主动拨号在 sync（cmd=1）里要声明的 linkType；&lt;0 表示用 <see cref="OnetCodec.SyncLinkType"/> 默认值。
-    /// 由 <see cref="ConnectPeerAsync"/> 每次拨号前设置：无感模式已信任设备传 USB(3)，其余传 WLAN(1)。
-    /// </summary>
-    private int _outgoingLinkType = -1;
-
-    /// <summary>本次主动拨号实际要声明的 linkType（未指定时回落 <see cref="OnetCodec.SyncLinkType"/>）。</summary>
-    private int EffectiveOutgoingLinkType => _outgoingLinkType >= 0 ? _outgoingLinkType : OnetCodec.SyncLinkType;
-
-    /// <summary>主动方向是否已收到对端的 hello（收到才发 sync，官方顺序 66B↔66B 再 53B）。</summary>
-    private int _peerHelloSeen;
-
-    /// <summary>主动方向是否已发过 sync（cmd=1 设备信息）。</summary>
-    private int _syncSent;
-
-    /// <summary>主动方向是否已发过 SCP ClientInit（cmd=3）。</summary>
-    private int _clientInitSent;
-
-    /// <summary>主动方向是否已发过加密 SyncSecure。</summary>
-    private int _clientSecureSent;
-
-    /// <summary>
-    /// 本轮拨号**在这之前**手机是否已经接受过这台 PC（<see cref="PeerKscStore"/> 里 confirmedAt 非空）。
-    ///
-    /// <para>用途：决定 interact 阶段发 <c>"interact hello"</c> 还是 <c>"reconnect interact hello"</c>。
-    /// 官方 client 明确分这两条（反编译 <c>zf/l.java</c> 的 <c>doCurrentConnect</c>），
-    /// 对端据此判断「老设备回来了」，不必再弹一次配对确认。
-    /// 必须在 <c>GetOrCreate</c> **之前**取值 —— 否则本轮新建的记录会把自己判成「已配对」。</para>
-    /// </summary>
-    private int _peerWasPaired;
 
     /// <summary>
     /// 是否允许在「已配对」时发 <c>reconnect interact hello</c>。
@@ -750,13 +782,10 @@ public sealed class OnetChannel : IDisposable
     private static readonly bool ReconnectHelloEnabled =
         string.Equals(Environment.GetEnvironmentVariable("OCONNECT_RECONNECT_HELLO"), "1", StringComparison.Ordinal);
 
-    /// <summary>未识别明文帧的日志节流计数（DataBus 上这类帧很多，别刷屏）。</summary>
-    private int _unknownPlainLogs;
+    /// <summary>AF 认证完成前被丢弃的业务帧日志计数（最多打 3 条，防未认证连接刷日志）。</summary>
+    private int _preAuthDropLogs;
 
-    /// <summary>主动方向：已构造好、待发的 ClientFinish data（承诺值就是对它取 SHA-512）。</summary>
-    private byte[]? _clientFinishData;
-
-    /// <summary>当前活着的主通道连接数（10152 主动连 / 手机连进来都算）。</summary>
+    /// <summary>当前已认证且存活的主通道连接数（未认证连接不计入，等 SCP/AF 认证通过才递增）。</summary>
     private int _activeConnections;
 
     /// <summary>
@@ -847,30 +876,6 @@ public sealed class OnetChannel : IDisposable
 
     /// <summary>主动方向 interact hello 收到 <c>accept</c>（对端认了这台 PC）时触发，参数是 peer 地址。</summary>
     public event Action<string>? InteractAccepted;
-
-    /// <summary>本连接是否已回过 SCP ServerInit（cmd=3）。</summary>
-    private int _scpResponded;
-
-    /// <summary>本连接的 SCP 临时密钥（纯托管 P-256，私钥是一经使用即丢弃的 32B 随机数）。</summary>
-    private byte[]? _scpPrivate;
-    private byte[] _scpServerPublicX = Array.Empty<byte>();
-    private byte[] _scpServerPublicY = Array.Empty<byte>();
-
-    private byte[]? _scpClientRandom;
-    private byte[]? _scpClientPublic;
-    private byte[]? _scpServerRandom;
-    private byte[]? _scpClientInitData;
-    private byte[]? _scpServerInitData;
-    private ScpCrypto.ScpMaterial? _scpMaterial;
-
-    /// <summary>密文帧（SCP 之后），用于逐个候选试解。</summary>
-    private readonly List<(byte Direction, byte[] Payload)> _scpCipherFrames = new();
-
-    /// <summary>ClientFinish 里的 16B ivSpec（通道 GCM 的 nonce 取前 12B）。</summary>
-    private byte[]? _scpIvSpec;
-
-    /// <summary>通道 AES-256-GCM 的密钥（实测收发都用 client 方向密钥）。</summary>
-    private byte[]? _scpChannelKey;
 
     /// <summary>加密 DBS 上行的计数，只用来给刷屏的上行流量做日志降噪。</summary>
     private int _dbsUplinkCount;
@@ -1128,17 +1133,6 @@ public sealed class OnetChannel : IDisposable
     private static byte[]? _uplinkKsc;
 
     /// <summary>
-    /// 官方 <c>AppCipher</c> 的 <c>qcqs = qc ‖ qs</c>（<c>qc</c> 手机 challenge 8B，<c>qs</c> 我方 challenge 8B）。
-    /// 反编译 <c>zk/b.java:137/219</c>：两侧都是 <c>new dl.b(qc, qs)</c>，顺序固定。
-    /// 与 <see cref="_uplinkKsc"/> 一起通过 <see cref="AfAppCipher.TryDecrypt"/> 解上行密文。
-    ///
-    /// <para>[!] 必须**按连接**保存（实例字段）：qc/qs 每次 AF 认证都新生成，
-    /// 10152 与 46999 两条连接各有自己的一套；做成静态会把 A 连接的 qcqs 用到 B 连接的帧上，
-    /// 表现为「一直未命中」。ksc 可以共享（同一个 KSC 库、同一把钥匙）。</para>
-    /// </summary>
-    private byte[]? _uplinkQcQs;
-
-    /// <summary>
     /// 最近一次 AF 认证的 <c>qcqs</c> 静态快照。
     /// 手机侧 <c>AppCipher</c> 是按 <c>(sessionId, sessionId2)</c> 缓存的（反编译 <c>zk.c</c>/<c>zk.k.b</c>），
     /// 有可能把 10152 那条连接认证出来的 cipher 复用到 46999 上传数据 —— 这时本连接自己的 qcqs 对不上，
@@ -1203,18 +1197,11 @@ public sealed class OnetChannel : IDisposable
     /// <summary>文件 API 密文响应解不开的次数（只在前 3 次告警）。</summary>
     private int _fileApiUndecryptable;
 
-    /// <summary>对端 IP（accept 之后要反向 TCP 探测手机的 10153，见 <see cref="ProbePeerAsync"/>）。</summary>
-    private string? _peerIp;
+    /// <summary>已认证对端 IP；只由 MarkConnectionTrusted / AF 认证确认写入，未认证连接不会改这里。</summary>
+    private volatile string? _peerIp;
 
-    /// <summary>对端 12 位 hex 设备 id（来自 SyncSecure），仅用于把两条连接的日志对上号。</summary>
-    private string? _peerDeviceId;
-
-    /// <summary>对端在明文 DeviceInfo 中自报的名称/型号，供首次 PC 确认框展示。</summary>
-    private string? _peerDeviceName;
-    private string? _peerModelId;
-
-    /// <summary>是否已经找到能解开的组合（找到就不再重复跑搜索）。</summary>
-    private bool _scpSolved;
+    /// <summary>已认证对端 12 位 hex 设备 id；只由 MarkConnectionTrusted / AF 认证确认写入。</summary>
+    private volatile string? _peerDeviceId;
 
     public void Start()
     {
@@ -1501,14 +1488,49 @@ public sealed class OnetChannel : IDisposable
                 continue;
             }
 
+            // [安全] 本实例已有已认证且存活的活跃会话时，拒绝其它 IP 的新连接。
+            // 否则未认证连接会覆盖 _peerIp / 会话状态，甚至通过 ResetSessionState 冲掉正常手机的握手。
+            if (peerIp.Length > 0 && HasConfirmedLiveFromOtherPeer(peerIp))
+            {
+                if (_refuseLogged.TryAdd($"live:{peerIp}", 0))
+                {
+                    _log.Warn("ONet", $"{Port}：已有已认证的活跃会话，拒绝其它对端 {peerIp} 连入（防状态劫持）");
+                }
+                else
+                {
+                    _log.Debug("ONet", $"{Port}：拒绝其它对端 {peerIp} 连入（已有活跃认证会话）");
+                }
+
+                try { client.Close(); } catch { /* 关一条刚拒收的连接失败无所谓 */ }
+                continue;
+            }
+
             if (ct.IsCancellationRequested)
             {
                 try { client.Close(); } catch { /* 停止中 */ }
                 break;
             }
 
+            // [安全] 未认证连接单独限流：每源 IP 最多 MaxPreAuthPerIp 条、总计最多 MaxPreAuthClients 条。
+            // 到总上限时回收最早一条未认证连接（绝不回收已认证会话，也不动它的状态），
+            // 所以局域网里提前连 64 条空连接既占不满槽，也挡不住手机的新连接。
+            if (!TryAdmitInboundPreAuth(client, peerIp, out var evictedPreAuth))
+            {
+                try { client.Close(); } catch { /* 关一条刚拒收的连接失败无所谓 */ }
+                continue;
+            }
+
+            if (evictedPreAuth is not null)
+            {
+                // 先移出表并关掉，让被回收连接的读循环尽快退出；它自己 finally 里的释放是幂等的。
+                _clients.TryRemove(evictedPreAuth, out _);
+                _inboundHandshakes.TryRemove(evictedPreAuth, out _);
+                try { evictedPreAuth.Close(); } catch { /* 已断开 */ }
+            }
+
             if (_clients.Count >= MaxConcurrentClients)
             {
+                ReleaseInboundPreAuth(client);
                 LogThrottledWarning(ref _lastConnectionLimitLogTicks,
                     $"{Port}：并发连接已达上限 {MaxConcurrentClients}，拒收新连入");
                 try { client.Close(); } catch { /* 关一条刚拒收的连接失败无所谓 */ }
@@ -1521,6 +1543,142 @@ public sealed class OnetChannel : IDisposable
             // 导致 _clients / _inboundHandshakes 里的条目和 socket 泄漏。
             _ = Task.Run(() => HandleClientAsync(client, ct), CancellationToken.None);
         }
+    }
+
+    /// <summary>
+    /// 登记一条未认证入站连接。返回 false = 该来源 IP 的未认证连接已满，应拒收。
+    /// 总槽满时通过 <paramref name="evicted"/> 交出最旧的一条未认证连接供调用方关闭。
+    /// </summary>
+    private bool TryAdmitInboundPreAuth(TcpClient client, string peerIp, out TcpClient? evicted)
+    {
+        evicted = null;
+        if (peerIp.Length == 0)
+        {
+            return false;
+        }
+
+        lock (_preAuthLock)
+        {
+            _preAuthByIp.TryGetValue(peerIp, out var sameIpCount);
+            if (sameIpCount >= MaxPreAuthPerIp)
+            {
+                LogThrottledWarning(ref _lastPreAuthLimitLogTicks,
+                    $"{Port}：{peerIp} 未认证连接已达上限 {MaxPreAuthPerIp}，拒收新连入");
+                return false;
+            }
+
+            if (_preAuthClients.Count >= MaxPreAuthClients)
+            {
+                TcpClient? oldest = null;
+                long oldestTicks = long.MaxValue;
+                foreach (var pair in _preAuthClients)
+                {
+                    if (pair.Value.AcceptedTicks < oldestTicks)
+                    {
+                        oldestTicks = pair.Value.AcceptedTicks;
+                        oldest = pair.Key;
+                    }
+                }
+
+                if (oldest is null)
+                {
+                    return false;
+                }
+
+                RemovePreAuthLocked(oldest);
+                evicted = oldest;
+                LogThrottledWarning(ref _lastPreAuthLimitLogTicks,
+                    $"{Port}：未认证连接已达上限 {MaxPreAuthClients}，回收最早一条未认证连接（不影响已认证会话）");
+            }
+
+            _preAuthClients[client] = new PreAuthSlot
+            {
+                PeerIp = peerIp,
+                AcceptedTicks = DateTime.UtcNow.Ticks,
+            };
+            // 回收的可能恰好是同一 IP 的旧连接，这里重新取一次计数，避免多算。
+            _preAuthByIp.TryGetValue(peerIp, out var currentCount);
+            _preAuthByIp[peerIp] = currentCount + 1;
+            return true;
+        }
+    }
+
+    private void RemovePreAuthLocked(TcpClient client)
+    {
+        if (!_preAuthClients.Remove(client, out var slot))
+        {
+            return;
+        }
+
+        if (_preAuthByIp.TryGetValue(slot.PeerIp, out var count))
+        {
+            if (count <= 1)
+            {
+                _preAuthByIp.Remove(slot.PeerIp);
+            }
+            else
+            {
+                _preAuthByIp[slot.PeerIp] = count - 1;
+            }
+        }
+    }
+
+    /// <summary>释放未认证槽（幂等）：认证成功、被回收或连接退出时调用。</summary>
+    private void ReleaseInboundPreAuth(TcpClient client)
+    {
+        lock (_preAuthLock)
+        {
+            RemovePreAuthLocked(client);
+        }
+    }
+
+    /// <summary>
+    /// 把一条连接登记为「已认证活跃会话」：只有这里才会改对外的 _peerIp / _peerDeviceId、
+    /// 递增 HasActivePeer 计数并通知 UI「已连接」。未认证连接不再触碰这些实例状态。
+    /// </summary>
+    private bool MarkConnectionTrusted(TcpClient client, ScpSessionState scp, string? deviceId, string peer, string? peerIp = null)
+    {
+        if (scp.CountedAsTrusted)
+        {
+            return true;
+        }
+
+        scp.CountedAsTrusted = true;
+        scp.Trusted = true;
+        ReleaseInboundPreAuth(client);
+
+        var ip = PeerAddress.Normalize(peerIp ?? scp.PeerIp);
+        if (ip.Length > 0)
+        {
+            _peerIp = ip;
+            scp.PeerIp = ip;
+        }
+
+        if (!string.IsNullOrWhiteSpace(deviceId))
+        {
+            _peerDeviceId = NormalizePeerDeviceId(deviceId);
+        }
+
+        WinChannelReady = false;
+        Interlocked.Increment(ref _activeConnections);
+
+        // 新会话开始时复位 AF 控制面诊断字典，避免上一轮/未认证阶段的残留统计带入本轮。
+        lock (_afControlGate)
+        {
+            _afControlCounts.Clear();
+            _afControlLines = 0;
+        }
+
+        try
+        {
+            PeerStateChanged?.Invoke(this, $"已连接 {peer}");
+        }
+        catch (Exception ex)
+        {
+            _log.Exception("ONet", ex, "PeerStateChanged（已连接）处理失败（不影响连接）");
+        }
+
+        return true;
     }
 
     private void StartInboundHandshakeWatchdog(TcpClient client, CancellationToken ct)
@@ -1637,6 +1795,13 @@ public sealed class OnetChannel : IDisposable
             return false;
         }
 
+        // [安全] 已有其它 IP 的已认证活跃会话时不主动再拨，避免覆盖共享的握手术状态。
+        if (HasConfirmedLiveFromOtherPeer(PeerAddress.Normalize(address)))
+        {
+            _log.Warn("ONet", $"主动连接 {address} 已跳过：已有其它对端的已认证活跃会话");
+            return false;
+        }
+
         var target = $"{address}:{port}";
         var client = new TcpClient { NoDelay = true };
 
@@ -1668,29 +1833,34 @@ public sealed class OnetChannel : IDisposable
 
             // [*] 方向位随角色翻：我们拨号 = 发起方 = 0x30。用 0x34 时手机一声不吭
             //（2026-11-01 09:39 三次实测：TCP 连上、发完 hello + 设备信息、5s 零字节）。
-            _myDirection = 0x30;
-            _clientMode = true;
-            // 按次决定本次 sync 的 linkType（未指定则回落默认 WLAN）；入站方向不用这个字段。
-            _outgoingLinkType = linkType;
-
-            // 记住对端 deviceId：主动方向的 SyncSecure 要先发，KSC 得按它落库
-            if (!string.IsNullOrEmpty(peerDeviceId))
+            // 握手状态按这条连接独立保存，不再写实例字段。
+            var scp = new ScpSessionState
             {
-                _peerDeviceId = NormalizePeerDeviceId(peerDeviceId);
-            }
+                PeerIp = PeerAddress.Normalize(address),
+                MyDirection = 0x30,
+                ClientMode = true,
+                OutgoingLinkType = linkType,
+                PeerDeviceId = string.IsNullOrEmpty(peerDeviceId) ? null : NormalizePeerDeviceId(peerDeviceId),
+            };
 
             // 只发 hello —— 官方（devicespace core-daemon 2026-10-30 21:31:37）的顺序是
             //   hello 66B → 对端 hello 66B → sync(cmd=1 设备信息) 53B → 对端 49B → 认证
             // 之前把 cmd=1 跟 hello 一起连发，对端状态机还没等到我们的 hello 应答就被塞了 sync。
             var helloPayload = OnetCodec.BuildHello(sessionId, channel: OutgoingHelloChannel);
-            var helloFrame = OnetCodec.Encode(_myDirection, OnetCodec.FirstFrameFlags, helloPayload);
+            var helloFrame = OnetCodec.Encode(scp.MyDirection, OnetCodec.FirstFrameFlags, helloPayload);
             _log.Info("ONet", $"hello 帧 {helloFrame.Length}B（官方同形 66B，channel={OutgoingHelloChannel}）：{Hex(helloFrame)}");
 
-            await SendFrameAsync(stream, _myDirection, OnetCodec.FirstFrameFlags,
+            await SendFrameAsync(stream, scp.MyDirection, OnetCodec.FirstFrameFlags,
                 helloPayload, token).ConfigureAwait(false);
 
-            _log.Info("ONet", $"已向 {target} 发 hello（序号 {sessionId}，方向位 0x{_myDirection:X2}=发起方）"
+            _log.Info("ONet", $"已向 {target} 发 hello（序号 {sessionId}，方向位 0x{scp.MyDirection:X2}=发起方）"
                               + " —— 等对端回 hello");
+
+            // 读循环丢后台：它与被动方向共用 HandleClientAsync，所以 SCP / AF 认证 / DataBus
+            // 后续流程一行都不用重写。
+            _clients[client] = 0;
+            _ = Task.Run(() => HandleClientAsync(client, token, helloSentByUs: true, scp), CancellationToken.None);
+            return true;
         }
         catch (Exception ex)
         {
@@ -1698,75 +1868,51 @@ public sealed class OnetChannel : IDisposable
             _log.Warn("ONet", $"主动连接 {target} 首帧发送未成功：{ex.GetType().Name}");
             return false;
         }
-
-        // 读循环丢后台：它与被动方向共用 HandleClientAsync，所以 SCP / AF 认证 / DataBus
-        // 后续流程一行都不用重写。
-        _clients[client] = 0;
-        _ = Task.Run(() => HandleClientAsync(client, token, helloSentByUs: true), CancellationToken.None);
-        return true;
-    }
-
-    /// <summary>
-    /// 一条新的 ONet 会话开始（收到第一条 0x40 帧）时清空 SCP 状态。
-    /// 手机随后打开的 DATATRANS 数据通道不跑 ONet，不会触发这里，避免把已建立的通道密钥冲掉。
-    /// </summary>
-    private void ResetSessionState()
-    {
-        _helloReplied = 0;
-        _scpResponded = 0;
-        _scpPrivate = null;
-        _scpServerPublicX = Array.Empty<byte>();
-        _scpServerPublicY = Array.Empty<byte>();
-        _scpClientRandom = null;
-        _scpClientPublic = null;
-        _scpServerRandom = null;
-        _scpServerInitData = null;
-        _scpMaterial = null;
-        _scpIvSpec = null;
-        _scpChannelKey = null;
-        _scpCipherFrames.Clear();
-        _scpSolved = false;
-
-        // 主动方向（我们拨号）的一轮状态。_peerDeviceId 不清：它是 discovery 给的、
-        // 主动方向发 SyncSecure 时要用的对端 id。
-        _peerHelloSeen = 0;
-        _syncSent = 0;
-        _clientInitSent = 0;
-        _clientSecureSent = 0;
-        _peerWasPaired = 0;
-        _unknownPlainLogs = 0;
-        _clientFinishData = null;
     }
 
     /// <param name="helloSentByUs">
     /// true = 这条连接是我们主动拨过去的（见 <see cref="ConnectPeerAsync"/>），hello 已经由我们发出，
     /// 收到对端的 hello 时**不能再回**（对端回的序号是我们的+1，再回一轮会让手机认为我们没收到）。
     /// </param>
-    private async Task HandleClientAsync(TcpClient client, CancellationToken ct, bool helloSentByUs = false)
+    /// <param name="precreatedScp">主动拨号方向已经建好的连接级握手状态；入站方向为 null，在这里新建。</param>
+    private async Task HandleClientAsync(TcpClient client, CancellationToken ct, bool helloSentByUs = false, ScpSessionState? precreatedScp = null)
     {
         var peer = client.Client.RemoteEndPoint?.ToString() ?? "?";
-        _peerIp = client.Client.RemoteEndPoint is IPEndPoint endPoint ? endPoint.Address.ToString() : null;
+        var peerIpValue = client.Client.RemoteEndPoint is IPEndPoint endPoint
+            ? PeerAddress.Normalize(endPoint.Address.ToString())
+            : string.Empty;
+
+        // [安全] accept 到 Task.Run 之间可能刚好有活跃会话完成认证，这里再检查一次，
+        // 且必须在登记任何会话状态之前退出。
+        if (peerIpValue.Length > 0 && HasConfirmedLiveFromOtherPeer(peerIpValue))
+        {
+            _log.Warn("ONet", $"{Port}：拒绝 {peerIpValue} 的连入（已有其它对端的已认证活跃会话）");
+            _clients.TryRemove(client, out _);
+            _inboundHandshakes.TryRemove(client, out _);
+            ReleaseInboundPreAuth(client);
+            try { client.Close(); } catch { /* 已关闭 */ }
+            return;
+        }
+
         var localPort = client.Client.LocalEndPoint is IPEndPoint local ? local.Port : Port;
 
-        // 方向位 = 谁是发起方：我们拨 = 0x30，手机拨进来 = 0x34（见 _myDirection 注释）
-        _myDirection = helloSentByUs ? (byte)0x30 : (byte)0x34;
-        _clientMode = helloSentByUs;
+        // 握手状态属于这一条连接：未认证连接不再覆盖实例上的 _peerIp / 方向 / clientMode 等字段。
+        var scp = precreatedScp ?? new ScpSessionState
+        {
+            PeerIp = peerIpValue,
+            MyDirection = helloSentByUs ? (byte)0x30 : (byte)0x34,
+            ClientMode = helloSentByUs,
+        };
 
         _log.Info("ONet", helloSentByUs
             ? $"已主动连上对端：{peer}（本机 {localPort}，{(IsDataBusChannel ? "DataBus" : "主通道")}）"
             : $"收到连接：{peer} -> 本机 {localPort}（{(IsDataBusChannel ? "DataBus" : "主通道")}）");
 
-        Interlocked.Increment(ref _activeConnections);
-
-        // 订阅方（UI）抛异常不能把这条连接的计数带歪：计数只减不增会让下面 finally 白减，
-        // 减多了则 HasActivePeer 永久为 false，自动连接就会每轮狂拨。
-        try
+        // 主动拨号是我们自己发起的会话，沿用原来「TCP 连上就算活跃」的语义，避免自动连接重复拨号；
+        // 入站连接必须等 SCP/AF 认证通过后才会进入 MarkConnectionTrusted。
+        if (helloSentByUs)
         {
-            PeerStateChanged?.Invoke(this, $"已连接 {peer}");
-        }
-        catch (Exception ex)
-        {
-            _log.Exception("ONet", ex, "PeerStateChanged（已连接）处理失败（不影响连接）");
+            MarkConnectionTrusted(client, scp, scp.PeerDeviceId, peer, peerIpValue);
         }
 
         var pending = new List<byte>(8192);
@@ -1800,7 +1946,6 @@ public sealed class OnetChannel : IDisposable
                 // ONet 连接与 DATATRANS 连接是两个并发 Task）。
                 var af = new AfSession();
                 thisAf = af;
-                WinChannelReady = false;   // 每条连接重新握手，别把上一条的 WinChannel 状态带过来
 
                 while (!ct.IsCancellationRequested)
                 {
@@ -1844,7 +1989,7 @@ public sealed class OnetChannel : IDisposable
                             {
                                 dataChannel = true;
                                 await SendPdOfferAsync(stream, ct).ConfigureAwait(false);
-                                _log.Info("ONet", $"数据通道（{peer}，对端 {_peerDeviceId ?? "?"}）："
+                                _log.Info("ONet", $"数据通道（{peer}，对端 {scp.PeerDeviceId ?? _peerDeviceId ?? "?"}）："
                                                   + $"已发 PD OFFER（{BuildPdOfferPayload(BuildPeerId(LocalDeviceId), CurrentName).Length}B, version=2, name={CurrentName}）");
                             }
 
@@ -1873,10 +2018,10 @@ public sealed class OnetChannel : IDisposable
                                 //   并发拨号时 _peerIp 已被后一次拨号覆盖 —— 2026-11-04 实测
                                 //   10.1.1.10(本机另一张网卡) 超时，失败却被记到 192.168.1.10
                                 //   （手机）头上，手机的退避被无端推到 40s，表现就是「连不上」。
-                                var timeoutIp = PeerAddress.Normalize(peer);
+                                var timeoutIp = peerIpValue;
                                 if (timeoutIp.Length == 0)
                                 {
-                                    timeoutIp = _peerIp ?? string.Empty;
+                                    timeoutIp = PeerAddress.Normalize(peer);
                                 }
 
                                 if (timeoutIp.Length > 0)
@@ -1926,6 +2071,11 @@ public sealed class OnetChannel : IDisposable
                     {
                         MarkInboundHandshakeComplete(client);
                         await DrainAfFramesAsync(stream, peer, pending, af, ct).ConfigureAwait(false);
+                        if (af.Confirmed && !scp.CountedAsTrusted)
+                        {
+                            MarkConnectionTrusted(client, scp, af.PeerDeviceId, peer, peerIpValue);
+                        }
+
                         continue;
                     }
 
@@ -1945,27 +2095,41 @@ public sealed class OnetChannel : IDisposable
 
                     if (frames.Count > 0 && !sessionStarted)
                     {
+                        // [安全] 已有认证完成的活跃会话时，其它对端不能再用 ONet 帧进入会话状态机。
+                        // 现在握手状态本身按连接隔离，ResetSessionState 也只清这条连接自己的状态。同一 IP 重连放行。
+                        if (HasConfirmedLiveFromOtherPeer(peerIpValue))
+                        {
+                            _log.Warn("ONet", $"拒绝 {peerIpValue} 在活跃认证会话存续期间重置握手状态（{peer}）");
+                            break;
+                        }
+
                         sessionStarted = true;
                         MarkInboundHandshakeComplete(client);
-                        ResetSessionState();
+                        scp.ResetHandshake();
 
-                        // 主动拨号时 hello 是我们先发的，ResetSessionState 会把 _helloReplied 清零，
+                        // 主动拨号时 hello 是我们先发的，ResetHandshake 会把 HelloReplied 清零，
                         // 这里补回来 —— 否则收到对端回的 hello 会再回一条，两端互相回个没完。
                         if (helloSentByUs)
                         {
-                            Interlocked.Exchange(ref _helloReplied, 1);
+                            Interlocked.Exchange(ref scp.HelloReplied, 1);
                         }
                     }
 
                     foreach (var frame in frames)
                     {
-                        Report(peer, frame);
+                        Report(peer, frame, scp);
 
                         if (stream is not null)
                         {
                             try
                             {
-                                await ReplyIfNeededAsync(stream, frame, ct).ConfigureAwait(false);
+                                await ReplyIfNeededAsync(stream, frame, ct, scp).ConfigureAwait(false);
+                                // 入站主通道在 SyncSecure 审批通过后会把 scp.Trusted 置位；
+                                // 到这里才登记为已认证会话（改 _peerIp、计数、通知 UI）。
+                                if (scp.Trusted && !scp.CountedAsTrusted)
+                                {
+                                    MarkConnectionTrusted(client, scp, scp.PeerDeviceId, peer, peerIpValue);
+                                }
                             }
                             catch (Exception ex)
                             {
@@ -1988,15 +2152,17 @@ public sealed class OnetChannel : IDisposable
         }
         finally
         {
-            // 临时私钥用完即丢（不落盘、不跨连接复用）
-            if (_scpPrivate is not null)
+            // 临时私钥用完即丢（不落盘、不跨连接复用）；即使这条连接从未认证也要清掉自己的材料。
+            if (scp.ScpPrivate is not null)
             {
-                Array.Clear(_scpPrivate);
+                Array.Clear(scp.ScpPrivate);
+                scp.ScpPrivate = null;
             }
 
             if (thisAf is not null)
             {
                 ClearBusSink(thisAf);
+                ClearLiveAf(thisAf);
             }
 
             if (thisStream is not null)
@@ -2006,18 +2172,27 @@ public sealed class OnetChannel : IDisposable
 
             _clients.TryRemove(client, out _);
             _inboundHandshakes.TryRemove(client, out _);
-            _scpPrivate = null;
-            Interlocked.Decrement(ref _activeConnections);
-            _log.Info("ONet", $"连接已断开：{peer}");
+            ReleaseInboundPreAuth(client);
 
-            // 掉线是排障关键证据：Warn 不受「保存哪些类型」筛选，所以真正的掉线必须走 Warn。
-            // [!] 2026-12-10 降噪：主通道 10152 在 AF/WinChannel 注册完成后约 100ms 会被手机主动断掉
-            //   （手机转用 DataBus 46999 承载通知/剪贴板），两次真机会话（10:07、15:12）现象完全一致。
-            //   原来一律打 Warn，日志里就像是「又掉线了」，排障时把自己带偏。
-            //   现在按「设备级是否还有通道」区分：还有通道 = 正常收尾打 Info；一条不剩 = 真掉线打 Warn。
-            if (!string.IsNullOrEmpty(_peerIp))
+            if (scp.CountedAsTrusted)
             {
-                var remaining = Volatile.Read(ref _activeConnections);
+                scp.CountedAsTrusted = false;
+                var remaining = Interlocked.Decrement(ref _activeConnections);
+                if (remaining <= 0)
+                {
+                    remaining = 0;
+                    _peerIp = null;
+                    _peerDeviceId = null;
+                    WinChannelReady = false;
+                }
+
+                _log.Info("ONet", $"连接已断开：{peer}");
+
+                // 掉线是排障关键证据：Warn 不受「保存哪些类型」筛选，所以真正的掉线必须走 Warn。
+                // [!] 2026-12-10 降噪：主通道 10152 在 AF/WinChannel 注册完成后约 100ms 会被手机主动断掉
+                //   （手机转用 DataBus 46999 承载通知/剪贴板），两次真机会话（10:07、15:12）现象完全一致。
+                //   原来一律打 Warn，日志里就像是「又掉线了」，排障时把自己带偏。
+                //   现在按「设备级是否还有通道」区分：还有通道 = 正常收尾打 Info；一条不剩 = 真掉线打 Warn。
                 var channelName = IsDataBusChannel ? "DataBus" : "主通道";
                 if (remaining > 0)
                 {
@@ -2029,15 +2204,27 @@ public sealed class OnetChannel : IDisposable
                     _log.Warn("ONet", $"[LINK] 对端断开：{peer}（本机端口 {localPort}，{channelName}）"
                                        + "—— 设备级连接已断（最后一条通道）");
                 }
-            }
 
-            try
-            {
-                PeerStateChanged?.Invoke(this, $"已断开 {peer}");
+                try
+                {
+                    PeerStateChanged?.Invoke(this, $"已断开 {peer}");
+                }
+                catch (Exception ex)
+                {
+                    _log.Exception("ONet", ex, "PeerStateChanged（已断开）处理失败（不影响其它连接）");
+                }
             }
-            catch (Exception ex)
+            else
             {
-                _log.Exception("ONet", ex, "PeerStateChanged（已断开）处理失败（不影响其它连接）");
+                // 未认证连接：从未对外暴露过连接状态，关闭时也不通知 UI。
+                // 若它曾推进到 AF 确认但还没来得及登记就异常退出，且当前没有别的活跃会话，清掉可能的半成品身份。
+                if (Volatile.Read(ref _activeConnections) == 0)
+                {
+                    _peerIp = null;
+                    _peerDeviceId = null;
+                }
+
+                _log.Debug("ONet", $"未认证连接已关闭：{peer}");
             }
         }
     }
@@ -2152,6 +2339,13 @@ public sealed class OnetChannel : IDisposable
     private readonly Dictionary<string, int> _afControlCounts = new();
     private int _afControlLines;
 
+    /// <summary>AF 控制面诊断字典的上限：最多 64 类，防任意控制帧把内存撑大。</summary>
+    private const int MaxAfControlKinds = 64;
+
+    /// <summary>单条可打印串 / 去重 key 的最大长度，防止 64KB 明文整段进字典。</summary>
+    private const int MaxAfControlRunChars = 64;
+    private const int MaxAfControlKeyChars = 240;
+
     /// <summary>控制帧里所有可打印的长串（服务名/包名/端口表都在里面）。</summary>
     private static string PrintableRuns(ReadOnlySpan<byte> payload, int maxRuns = 6)
     {
@@ -2161,7 +2355,11 @@ public sealed class OnetChannel : IDisposable
         {
             if (b >= 0x20 && b < 0x7F)
             {
-                current.Append((char)b);
+                if (current.Length < MaxAfControlRunChars)
+                {
+                    current.Append((char)b);
+                }
+
                 continue;
             }
 
@@ -2189,7 +2387,7 @@ public sealed class OnetChannel : IDisposable
     /// 记录 AF 控制帧。同一条（cmd + 明文串）只详细打一次，之后只累加计数 ——
     /// 心跳类帧每几十毫秒一条，不做去重会把日志淹掉。
     /// </summary>
-    private void SniffAfControlFrame(string peer, byte[] payload, int length)
+    private void SniffAfControlFrame(string peer, byte[] payload, int length, bool authenticated)
     {
         if (!_afControlLog || payload.Length < 2)
         {
@@ -2205,18 +2403,37 @@ public sealed class OnetChannel : IDisposable
         }
 
         var runs = PrintableRuns(payload);
-        var key = $"0x{cmd:X4}|{runs}";
-        var clipboard = runs.Contains("Clip", StringComparison.OrdinalIgnoreCase)
-                        || runs.Contains("clipboard", StringComparison.OrdinalIgnoreCase);
+        // [安全] 未认证帧不能用自己的明文内容制造无限多个 key：
+        // 未认证阶段只按 cmd 归类（最多 8 类），且不参与「剪贴板字样」放行分支。
+        var clipboard = authenticated
+                        && (runs.Contains("Clip", StringComparison.OrdinalIgnoreCase)
+                            || runs.Contains("clipboard", StringComparison.OrdinalIgnoreCase));
+        var key = authenticated ? $"0x{cmd:X4}|{runs}" : $"preauth|0x{cmd:X4}";
+        if (key.Length > MaxAfControlKeyChars)
+        {
+            key = key[..MaxAfControlKeyChars];
+        }
+
         var ordinal = 0;
 
         lock (_afControlGate)
         {
-            var seen = _afControlCounts.TryGetValue(key, out var c) ? c : 0;
-            _afControlCounts[key] = seen + 1;
-            ordinal = seen + 1;
+            if (!_afControlCounts.TryGetValue(key, out var seen)
+                && _afControlCounts.Count >= MaxAfControlKinds)
+            {
+                key = "overflow";
+                _afControlCounts.TryGetValue(key, out seen);
+            }
 
-            if (seen >= 3 && !clipboard)
+            if (seen < int.MaxValue)
+            {
+                seen++;
+            }
+
+            _afControlCounts[key] = seen;
+            ordinal = seen;
+
+            if (ordinal > 3 && !clipboard)
             {
                 return;
             }
@@ -2388,8 +2605,11 @@ public sealed class OnetChannel : IDisposable
         //   官方顺序是：PH 问端口表(0x0010) → PC 回 → PC 报服务(0x0008)，见
         //   MaybeAnnounceServicesAsync（由端口表应答 / 认证确认的兜底定时器触发）。
 
-        // 记下本连接的写口：RequestManualCast 要用它**立刻**发 rsp_odmf_key（不等下一条上行帧）。
-        RememberLiveAf(stream, peer, af);
+        // 只有 AF 认证完成的连接才登记为活跃写口；PD 阶段/未认证连接绝不能抢占 _liveStream。
+        if (af.Confirmed)
+        {
+            RememberLiveAf(stream, peer, af);
+        }
 
         while (pending.Count >= 2)
         {
@@ -2410,11 +2630,10 @@ public sealed class OnetChannel : IDisposable
             pending.RemoveRange(0, 2 + length);
 
             // AF 控制面（服务注册/连接/能力清单）原样留痕，见 SniffAfControlFrame 的注释。
-            SniffAfControlFrame(peer, payload, length);
+            SniffAfControlFrame(peer, payload, length, af.Confirmed);
 
-            // [GATE] 手机端「用户点投屏」的字段是**一组**（不只 phone_start_mirror）：
-            //   mirage_start / phone_start_mirror / oplus_cast_status / screen_record_authorize / req_odmf_key。
-            //   上行绝大多数被 AF 层加密，但只要出现明文帧就按字段名分开记，方便判断是哪一路先到。
+            // [GATE] 认证完成前不解析任何业务内容，避免未认证连接伪造投屏意图 / 文件 API。
+            if (af.Confirmed)
             {
                 var plainText = Encoding.UTF8.GetString(payload);
                 var intent = MatchCastIntent(plainText);
@@ -2435,9 +2654,21 @@ public sealed class OnetChannel : IDisposable
             // 请求（PC→手机）是明文 `[019c][00][JSON]`；响应（手机→PC）是 `[019c][04][8B t][密文][16B tag]`。
             // 必须在下面 `IsEncryptedDbsUplink` 之前拦走：那条判据只看 payload[2]==0x04，
             // 会把文件响应也当成 DBS 上行，最后走进剪贴板解析、白白丢掉。
+            // [安全] 认证完成前一律丢弃：以前 46999 静默 300ms 就会被当作数据通道，攻击者发一条
+            //   伪造的 websocket.request/serverstart 即可触发文件推送并落盘。
             if (payload.Length >= 4 && payload[0] == 0x01 && payload[1] == 0x9C)
             {
-                HandleFileApiFrame(peer, payload, length);
+                if (!af.Confirmed)
+                {
+                    if (Interlocked.Increment(ref _preAuthDropLogs) <= 3)
+                    {
+                        _log.Warn("ONet", $"丢弃 AF 认证完成前的文件 API 帧（{peer}，{length}B）");
+                    }
+
+                    continue;
+                }
+
+                HandleFileApiFrame(peer, payload, length, af);
                 continue;
             }
 
@@ -2449,6 +2680,18 @@ public sealed class OnetChannel : IDisposable
             // 那是**误判**（payload[0]==4 与 payloadKind 0x04 撞了），不是 PD 阶段在反复握手。
             if (IsEncryptedDbsUplink(payload))
             {
+                // [安全] 认证完成前禁止解密/派发剪贴板、通知、投屏等业务帧；否则攻击者可在新连接上
+                //   重放抓到的手机密文帧（旧代码用进程级静态 KSC/qcqs 解出并直接写剪贴板）。
+                if (!af.Confirmed)
+                {
+                    if (Interlocked.Increment(ref _preAuthDropLogs) <= 3)
+                    {
+                        _log.Warn("ONet", $"丢弃 AF 认证完成前的 0x04 上行帧（{peer}，{length}B）");
+                    }
+
+                    continue;
+                }
+
                 // 这条流量每几百毫秒一条，投屏时几十秒能刷出上百行，把真正有用的 ODMF/投屏日志全淹了。
                 // 所以只留首条 + 之后每 25 条一份摘要，其余降级到 Debug。
                 if (++_dbsUplinkCount == 1 || _dbsUplinkCount % 25 == 0)
@@ -2494,14 +2737,14 @@ public sealed class OnetChannel : IDisposable
                 // 依据：2026-11-21 全量解密取证（docs\分析-AF上行全量解密与req_odmf_key证伪-2026-11-21.md）。
                 string? appClearText = null;
 
-                var kscNow = _uplinkKsc;
+                var kscNow = af.Ksc ?? _uplinkKsc;
                 if (kscNow is { Length: >= 16 })
                 {
                     byte[]? hitPair = null;
                     byte[]? appPlain = null;
                     long appT = 0;
 
-                    foreach (var pair in QcQsCandidates())
+                    foreach (var pair in QcQsCandidates(af))
                     {
                         Breadcrumbs.Mark("aes.in", $"{length}B");
                         if (AfAppCipher.TryDecrypt(kscNow, pair, payload, out var plain, out var t))
@@ -2524,7 +2767,7 @@ public sealed class OnetChannel : IDisposable
                         {
                             _appCipherOk = true;
                             _log.Info("ONet", $"[CIPHER] AppCipher 命中（{peer}）：t={appT}，{length}B → {appPlain.Length}B 明文"
-                                              + $"（{QcQsLabel(hitPair!)}）");
+                                              + $"（{QcQsLabel(af, hitPair!)}）");
                         }
 
                         Breadcrumbs.Mark("cipher.hit", $"{length}B → {appPlain.Length}B");
@@ -2533,7 +2776,7 @@ public sealed class OnetChannel : IDisposable
                     else if (Interlocked.Increment(ref _appCipherFailLogs) <= 3)
                     {
                         _log.Info("ONet", $"[CIPHER] AppCipher 未命中（{peer}）{length}B seq={payload[10]} —— "
-                                          + $"已试 {QcQsCandidates().Count} 组 qcqs，本机 ksc 与手机侧不一致时会一直这样");
+                                          + $"已试 {QcQsCandidates(af).Count} 组 qcqs，本机 ksc 与手机侧不一致时会一直这样");
                     }
                 }
 
@@ -2558,9 +2801,10 @@ public sealed class OnetChannel : IDisposable
                     // ksc 排最前：手机在 sync_secure 里给的就是它，AF 认证层也用它做 HMAC，
                     // 是全链路里「双方确定共享、且我方确实持有」的唯一 16B 秘密。
                     var keyPool = new List<byte[]>(_uplinkKeyCandidates);
-                    if (_uplinkKsc is { Length: >= 16 })
+                    var kscForCrack = af.Ksc ?? _uplinkKsc;
+                    if (kscForCrack is { Length: >= 16 })
                     {
-                        keyPool.Insert(0, _uplinkKsc[..16]);
+                        keyPool.Insert(0, kscForCrack[..16]);
                     }
 
                     // AF 固定钥匙（SEEKER 角色的 0x123EAC42）：手机是这条连接的发起方，
@@ -2737,12 +2981,10 @@ public sealed class OnetChannel : IDisposable
 
         // DataBus 通道（第二条 TCP）不跑 SCP SyncSecure，PDID 只能从认证请求里拿；
         // 发布 DBS 时必须知道对端 PDID。
-        _peerDeviceId = request.DeviceId;
-
-        // ts 取任意 64 位值都合法（re/AF安全层/auth_response.md §3），默认回显 tc；
-        // 可用环境变量 OCONNECT_AF_TS=plus1|counter|ms|zero 切换。
         af.Ksc = ksc;
-        _uplinkKsc = ksc;      // 上行钥匙试解也要用它：AF 认证层本来就用 ksc 做 HMAC，同源可能性最高
+        af.PeerDeviceId = request.DeviceId;
+        af.PeerIp = PeerAddress.Normalize(peer);
+        _uplinkKsc = ksc;      // 兼容跨实例复用的旧路径；本连接优先用 af.Ksc，且只在 af.Confirmed 后解密
         af.ClientChallenge = request.Challenge;
         af.ClientTime = request.Time;
         af.ServerChallenge = RandomNumberGenerator.GetBytes(8);
@@ -2751,21 +2993,22 @@ public sealed class OnetChannel : IDisposable
         // [!!!] 官方 AppCipher 的 qcqs = qc ‖ qs（反编译 zk/b.java:219 / dl/a.java）。
         //   这条上行加密**不需要账号密钥**：qc 是手机 challenge、qs 是我方 challenge，
         //   双方都持有；之前解不开纯粹是 KDF 推导错了（不是 HKDF，是一次 HMAC-SHA512 切三段）。
-        _uplinkQcQs = AfAppCipher.BuildQcQs(request.Challenge, af.ServerChallenge);
-        _uplinkQcQsShared = _uplinkQcQs;   // 静态快照：手机若把本连接的 cipher 复用到另一条 TCP 上，只有它能命中
+        var qcqs = AfAppCipher.BuildQcQs(request.Challenge, af.ServerChallenge);
+        af.UplinkQcQs = qcqs;
+        _uplinkQcQsShared = qcqs;   // 静态快照：手机若把本连接的 cipher 复用到另一条 TCP 上，只有它能命中
         lock (_qcQsHistory)
         {
-            if (!_qcQsHistory.Any(h => h.AsSpan().SequenceEqual(_uplinkQcQs)))
+            if (!_qcQsHistory.Any(h => h.AsSpan().SequenceEqual(qcqs)))
             {
-                _qcQsHistory.Add(_uplinkQcQs);
+                _qcQsHistory.Add(qcqs);
                 if (_qcQsHistory.Count > 16)
                 {
                     _qcQsHistory.RemoveAt(0);   // 只留最近的，防止长跑进程把列表撑大
                 }
             }
         }
-        _log.Info("ONet", $"AppCipher 上下文就绪（{peer}）：qcqs={Hex(_uplinkQcQs)} ksc={(ksc.Length >= 16 ? ksc.Length + "B" : "长度不足")} 历史候选={_qcQsHistory.Count}");
-        DumpAfCipherKeys(peer, _uplinkQcQs, ksc);
+        _log.Info("ONet", $"AppCipher 上下文就绪（{peer}）：qcqs={Hex(qcqs)} ksc={(ksc.Length >= 16 ? ksc.Length + "B" : "长度不足")} 历史候选={_qcQsHistory.Count}");
+        DumpAfCipherKeys(peer, qcqs, ksc);
 
         var hmac = AfSecurity.ResponseHmac(ksc, af.ClientChallenge, af.ServerChallenge, af.ServerTime);
 
@@ -2779,7 +3022,7 @@ public sealed class OnetChannel : IDisposable
     /// 把 <c>qcqs</c> 候选顺序化：本连接 → 静态快照 → 本进程历史（最多 16 组）。
     /// 「内容相同则去重」，避免同一组做多次 HMAC。
     /// </summary>
-    private List<byte[]> QcQsCandidates()
+    private List<byte[]> QcQsCandidates(AfSession? af = null)
     {
         var list = new List<byte[]>(4);
         void Add(byte[]? candidate)
@@ -2800,7 +3043,7 @@ public sealed class OnetChannel : IDisposable
             list.Add(candidate);
         }
 
-        Add(_uplinkQcQs);
+        Add(af?.UplinkQcQs);
         Add(_uplinkQcQsShared);
         lock (_qcQsHistory)
         {
@@ -2814,10 +3057,10 @@ public sealed class OnetChannel : IDisposable
     }
 
     /// <summary>日志用：命中是哪一份（null 表示「列出候选份数」）。</summary>
-    private string QcQsLabel(byte[]? pair)
+    private string QcQsLabel(AfSession? af, byte[]? pair)
         => pair is null
-            ? $"候选 {QcQsCandidates().Count} 组"
-            : pair == _uplinkQcQs ? "本连接" : "共享快照";
+            ? $"候选 {QcQsCandidates(af).Count} 组"
+            : ReferenceEquals(pair, af?.UplinkQcQs) ? "本连接" : "共享快照";
 
     /// <summary>
     /// 从解开的 DBS 明文里抽出 <c>key</c>，每个 key 只打一条 <c>[DBS-KEY]</c>。
@@ -3228,6 +3471,25 @@ public sealed class OnetChannel : IDisposable
         if (AfSecurity.VerifyConfirm(af.Ksc, mac, af.ServerChallenge, af.ClientTime))
         {
             af.Confirmed = true;
+            if (string.IsNullOrEmpty(af.PeerIp))
+            {
+                af.PeerIp = PeerAddress.Normalize(peer);
+            }
+
+            af.PeerDeviceId ??= _peerDeviceId;
+            // 已通过 AF 认证确认，才允许把对端身份写进实例状态（未认证请求只留在本连接的 AfSession 里）。
+            if (!string.IsNullOrWhiteSpace(af.PeerDeviceId))
+            {
+                _peerDeviceId = af.PeerDeviceId;
+            }
+
+            if (!string.IsNullOrEmpty(af.PeerIp))
+            {
+                _peerIp = af.PeerIp;
+            }
+
+            // 认证通过后才允许这条连接成为活跃 AF 写口（RequestManualCast 立即补发用）。
+            RememberLiveAf(stream, peer, af);
             _log.Info("ONet", $"AF 认证确认通过（{peer}）—— L5 完成");
 
             // [*] 认证之后手机进入 ACCESSORY_STATE_QUERYING，等 PC 主动发 Capex Query；
@@ -3527,10 +3789,10 @@ public sealed class OnetChannel : IDisposable
                 if (encryptedDbs)
                 {
                     byte[]? appPlain = null;
-                    var kscNow = _uplinkKsc;
+                    var kscNow = af.Ksc ?? _uplinkKsc;
                     if (kscNow is { Length: >= 16 })
                     {
-                        foreach (var pair in QcQsCandidates())
+                        foreach (var pair in QcQsCandidates(af))
                         {
                             if (AfAppCipher.TryDecrypt(kscNow, pair, payload, out var plain, out _))
                             {
@@ -4578,6 +4840,16 @@ public sealed class OnetChannel : IDisposable
         public const int DefaultSessionId = 2;
 
         public byte[]? Ksc;
+
+        /// <summary>本连接 AF 认证通过时对端的归一化 IP 与 deviceId（只属于本连接，避免被其它连接覆盖）。</summary>
+        public string? PeerIp;
+        public string? PeerDeviceId;
+
+        /// <summary>
+        /// 本连接 AF 认证生成的 AppCipher qcqs（qc ‖ qs）。
+        /// 必须按连接保存在会话对象里，不能用实例字段或静态字段，避免并发连接互相覆盖。
+        /// </summary>
+        public byte[]? UplinkQcQs;
         public byte[] ClientChallenge = Array.Empty<byte>();
         public ulong ClientTime;
         public byte[] ServerChallenge = Array.Empty<byte>();
@@ -4927,7 +5199,7 @@ public sealed class OnetChannel : IDisposable
     /// </summary>
     private async Task SendDataBusAsync(NetworkStream stream, AfSession af, string peer, CancellationToken ct)
     {
-        if (_peerDeviceId is not { Length: 12 } peerHex)
+        if ((af.PeerDeviceId ?? _peerDeviceId) is not { Length: 12 } peerHex)
         {
             _log.Warn("ONet", $"DataBus：还不知道对端 PDID（{peer}），跳过本次发布");
             return;
@@ -5360,12 +5632,20 @@ public sealed class OnetChannel : IDisposable
         //   所以这段等待完全是我们自己制造的。
         //
         //   写口本身是串行的（AfSession.WriteLock），从后台任务发也安全。
-        var stream = _liveStream;
-        var af = _liveAf;
-        var target = _livePeer;
-        if (stream is null || af is null || target is null)
+        // [安全] 只读已认证的活跃 AF 会话；快照必须在锁里取，避免与认证/断开并发读写。
+        NetworkStream? stream;
+        AfSession? af;
+        string? target;
+        lock (_liveLock)
         {
-            _log.Warn("ONet", "[CAST] 没有活跃 AF 会话，等下次上行帧再补发");
+            stream = _liveStream;
+            af = _liveAf;
+            target = _livePeer;
+        }
+
+        if (stream is null || af is null || target is null || !af.Confirmed || !IsSinkAlive(stream))
+        {
+            _log.Warn("ONet", "[CAST] 没有已认证的活跃 AF 会话，等下次上行帧再补发");
             return;
         }
 
@@ -5385,20 +5665,97 @@ public sealed class OnetChannel : IDisposable
         });
     }
 
-    /// <summary>最近一条活跃 AF 会话的写口（供 <see cref="RequestManualCast"/> 立刻发帧用）。</summary>
+    /// <summary>最近一条已认证活跃 AF 会话的写口（供 <see cref="RequestManualCast"/> 立刻发帧用）。</summary>
+    private readonly object _liveLock = new();
     private NetworkStream? _liveStream;
     private AfSession? _liveAf;
     private string? _livePeer;
 
+    /// <summary>只允许 AF 认证完成的连接登记为活跃写口；未认证连接不能抢走 RequestManualCast 的写目标。</summary>
     private void RememberLiveAf(NetworkStream stream, string peer, AfSession af)
     {
-        _liveStream = stream;
-        _livePeer = peer;
-        _liveAf = af;
+        if (!af.Confirmed)
+        {
+            return;
+        }
+
+        lock (_liveLock)
+        {
+            _liveStream = stream;
+            _livePeer = peer;
+            _liveAf = af;
+        }
+    }
+
+    /// <summary>连接断开时只清自己登记的那一份，避免误清后来者。</summary>
+    private void ClearLiveAf(AfSession af)
+    {
+        lock (_liveLock)
+        {
+            if (ReferenceEquals(_liveAf, af))
+            {
+                _liveStream = null;
+                _livePeer = null;
+                _liveAf = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 当前是否已有一条**已认证且仍存活**的活跃会话，且它属于另一个对端 IP。
+    /// 用于拒绝其它局域网主机在正常手机会话存续期间连入并重置/覆盖实例状态。
+    /// 同一 IP 的重连（手机换连接）仍放行，不影响正常使用。
+    /// </summary>
+    private bool HasConfirmedLiveFromOtherPeer(string? peerIp)
+    {
+        if (string.IsNullOrEmpty(peerIp))
+        {
+            return false;
+        }
+
+        var incomingIp = PeerAddress.Normalize(peerIp);
+        if (incomingIp.Length == 0)
+        {
+            return false;
+        }
+
+        // 主通道（10152）没有 AF _liveAf，但 SCP 认证通过后会登记到 _activeConnections + _peerIp；
+        // 这里一起判，防止其它 IP 在 10152 已连接时连进来进入会话状态机。
+        if (Volatile.Read(ref _activeConnections) > 0)
+        {
+            var trustedIp = _peerIp;
+            if (trustedIp is { Length: > 0 } && !PeerAddress.Same(trustedIp, incomingIp))
+            {
+                return true;
+            }
+        }
+
+        lock (_liveLock)
+        {
+            if (_liveStream is null || _liveAf is not { Confirmed: true })
+            {
+                return false;
+            }
+
+            if (!IsSinkAlive(_liveStream))
+            {
+                return false;
+            }
+
+            var liveIp = PeerAddress.Normalize(_livePeer);
+            return liveIp.Length > 0 && !PeerAddress.Same(liveIp, incomingIp);
+        }
     }
 
     private async Task<bool> SendOdmfKeyAsync(NetworkStream stream, AfSession af, string peer, CancellationToken ct)
     {
+        // [安全] 未完成 AF 认证的连接绝不能拿到 rsp_odmf_key / odmf_auth_info。
+        if (!af.Confirmed)
+        {
+            _log.Warn("ONet", $"[CAST] 拒绝向未认证连接发 rsp_odmf_key（{peer}）");
+            return false;
+        }
+
         // [!!!] 开镜闸门（2026-11-06 重写）：这是**唯一**发 rsp_odmf_key 的出口。
         //
         //   [!!!] 以前「没有许可就一个字都不发」，那是「连接/投屏」二值死锁的**直接成因**：
@@ -5585,7 +5942,7 @@ public sealed class OnetChannel : IDisposable
             return false;
         }
 
-        if (_peerDeviceId is not { Length: 12 })
+        if ((af.PeerDeviceId ?? _peerDeviceId) is not { Length: 12 })
         {
             _log.Warn("ONet", $"还不知道对端 PDID（{peer}），无法拼 rsp_odmf_key");
             return false;
@@ -5595,7 +5952,7 @@ public sealed class OnetChannel : IDisposable
         // 官方报的是物理网卡 192.168.1.20（它自己还从 172.30 隧道连过一次），我们只有 LAN，取本地端点即可。
         var serverIp = stream.Socket.LocalEndPoint is IPEndPoint localEp
             ? localEp.Address.ToString()
-            : (_peerIp ?? "0.0.0.0");
+            : (af.PeerIp ?? _peerIp ?? "0.0.0.0");
 
         // [!!!] 2026-11-06 13:5x **三修：重放请求谁也不发** —— 既不发 port=-1，也不发真 7236，
         //   改为发 process_cast_conflict 把手机打回空闲。这一段是「改了又改还是投不上」的源头。
@@ -5756,7 +6113,7 @@ public sealed class OnetChannel : IDisposable
         NetworkStream stream, AfSession af, string topic, string payload, CancellationToken ct)
     {
         var local = DataBusProtocol.ParseDeviceId(LocalDeviceId);
-        var remote = DataBusProtocol.ParseDeviceId(_peerDeviceId ?? string.Empty);
+        var remote = DataBusProtocol.ParseDeviceId(af.PeerDeviceId ?? _peerDeviceId ?? string.Empty);
 
         ulong sequence;
         lock (af)
@@ -5777,7 +6134,7 @@ public sealed class OnetChannel : IDisposable
     /// <para>帧体布局与剪贴板同一套 ONET 帧：<c>[2B channel][1B kind][8B t][AES-GCM 密文][16B tag]</c>，
     /// 所以 <see cref="AfAppCipher.TryDecrypt"/> 直接吃整段 payload（它需要含 11B 头）。</para>
     /// </summary>
-    private void HandleFileApiFrame(string peer, byte[] payload, int frameLength)
+    private void HandleFileApiFrame(string peer, byte[] payload, int frameLength, AfSession af)
     {
         string text;
 
@@ -5787,7 +6144,7 @@ public sealed class OnetChannel : IDisposable
         }
         else if (payload[2] == 0x04)
         {
-            var kscNow = _uplinkKsc;
+            var kscNow = af.Ksc ?? _uplinkKsc;
             if (kscNow is not { Length: >= 16 })
             {
                 _log.Info("ONet", $"[FILE-API] 收到密文响应但本机还没有 ksc（{peer}，{frameLength}B）—— 跳过");
@@ -5795,7 +6152,7 @@ public sealed class OnetChannel : IDisposable
             }
 
             byte[]? plain = null;
-            foreach (var pair in QcQsCandidates())
+            foreach (var pair in QcQsCandidates(af))
             {
                 if (AfAppCipher.TryDecrypt(kscNow, pair, payload, out var p, out _))
                 {
@@ -5809,7 +6166,7 @@ public sealed class OnetChannel : IDisposable
                 if (Interlocked.Increment(ref _fileApiUndecryptable) <= 3)
                 {
                     _log.Warn("ONet", $"[FILE-API] 密文响应解不开（{peer}，{frameLength}B）—— "
-                                      + $"已试 {QcQsCandidates().Count} 组 qcqs；"
+                                      + $"已试 {QcQsCandidates(af).Count} 组 qcqs；"
                                       + "文件管理复用剪贴板那条 ksc/qcqs，剪贴板能解就这里也能解");
                 }
 
@@ -6047,7 +6404,7 @@ public sealed class OnetChannel : IDisposable
             //   而 抓包 里同样的帧 20ms 内就有响应 —— 所以这不是「手机不认」，是帧内容不对。
             var json = DataBusProtocol.BuildFileApiJson(
                 api,
-                _peerDeviceId,
+                af?.PeerDeviceId ?? _peerDeviceId,
                 includeHeader ? sessionId : null,
                 bodyJson,
                 includeHeader,
@@ -6261,6 +6618,8 @@ public sealed class OnetChannel : IDisposable
                 // 一条 FIN 比任何应用层消息都快、也不会被它的协议状态机忽略。
                 client.Close();
                 _clients.TryRemove(client, out _);
+                _inboundHandshakes.TryRemove(client, out _);
+                ReleaseInboundPreAuth(client);
                 dropped++;
             }
             catch (Exception ex)
@@ -6935,6 +7294,7 @@ public sealed class OnetChannel : IDisposable
             if (ReferenceEquals(_fileStream, stream))
             {
                 _fileStream = null;
+                WinChannelReady = false;
             }
         }
     }
@@ -7958,15 +8318,15 @@ public sealed class OnetChannel : IDisposable
     /// 否则对端会发 <c>cmd=0xFFFF</c>（"Timed out waiting for 5000 ms"）并断开。
     /// 回完 hello 再补 cmd=1 设备信息与 cmd=5 版本协商，流程与官方 PC 端一致。
     /// </summary>
-    private async Task ReplyIfNeededAsync(NetworkStream stream, OnetCodec.Frame frame, CancellationToken ct)
+    private async Task ReplyIfNeededAsync(NetworkStream stream, OnetCodec.Frame frame, CancellationToken ct, ScpSessionState scp)
     {
         // SCP 之后所有帧都是 AES-256-GCM 密文（密文‖16B tag）。先按通道密钥解，
         // 解开了就不再走下面的明文分支（避免随机密文偶尔被误认成 protobuf 信封）。
-        if (_scpChannelKey is not null && _scpIvSpec is not null && frame.Payload.Length > ScpCrypto.ChannelTagLength)
+        if (scp.ScpChannelKey is not null && scp.ScpIvSpec is not null && frame.Payload.Length > ScpCrypto.ChannelTagLength)
         {
-            if (ScpCrypto.TryDecryptChannel(_scpChannelKey, _scpIvSpec, frame.Payload, out var plaintext))
+            if (ScpCrypto.TryDecryptChannel(scp.ScpChannelKey, scp.ScpIvSpec, frame.Payload, out var plaintext))
             {
-                await HandleSecurePayloadAsync(stream, frame.Direction, plaintext, ct).ConfigureAwait(false);
+                await HandleSecurePayloadAsync(stream, frame.Direction, plaintext, scp, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -8019,9 +8379,9 @@ public sealed class OnetChannel : IDisposable
 
             // 主动方向：sync 发出去之后，**只要对端有任何一条回帧**就往下走 SCP。
             // 不去死等 cmd=1 —— 手机服务端的 sync 应答不一定是 cmd=1，等错了就白等一轮。
-            if (_clientMode && Volatile.Read(ref _syncSent) == 1 && Volatile.Read(ref _clientInitSent) == 0)
+            if (scp.ClientMode && Volatile.Read(ref scp.SyncSent) == 1 && Volatile.Read(ref scp.ClientInitSent) == 0)
             {
-                await SendClientInitAsync(stream, ct).ConfigureAwait(false);
+                await SendClientInitAsync(stream, scp, ct).ConfigureAwait(false);
             }
 
             // 无论谁主动，cmd=1 都可能携带对端名称/型号；先存给首次入站确认框使用。
@@ -8029,17 +8389,17 @@ public sealed class OnetChannel : IDisposable
             {
                 if (!string.IsNullOrWhiteSpace(parsedName))
                 {
-                    _peerDeviceName = parsedName;
+                    scp.PeerDeviceName = parsedName;
                 }
 
                 if (!string.IsNullOrWhiteSpace(parsedModel))
                 {
-                    _peerModelId = parsedModel;
+                    scp.PeerModelId = parsedModel;
                 }
             }
 
             // 对端回了自己的 sync（cmd=1 设备信息）—— 主动方向到这一步就该轮到我们发 ClientInit
-            if (cmd == 1 && _clientMode)
+            if (cmd == 1 && scp.ClientMode)
             {
                 if (OnetCodec.TryParseDeviceInfoKeyType(data, out var peerKeyType))
                 {
@@ -8053,27 +8413,27 @@ public sealed class OnetChannel : IDisposable
                     };
 
                     _log.Info("ONet", $"对端 sync 声明 keyType={peerKeyType}（{name}），"
-                                      + $"本端声明 keyType={OnetCodec.SyncKeyType} / linkType={EffectiveOutgoingLinkType}"
-                                      + $"（{DescribeLinkType(EffectiveOutgoingLinkType)}）"
+                                      + $"本端声明 keyType={OnetCodec.SyncKeyType} / linkType={scp.EffectiveLinkType}"
+                                      + $"（{DescribeLinkType(scp.EffectiveLinkType)}）"
                                       + (peerKeyType == OnetCodec.ScpKeyTypeUkey2
                                           ? "；⚠ 对端是纯 UKEY2，若下轮收到 key type not match 会自动降级"
                                           : string.Empty));
                 }
 
-                await SendClientInitAsync(stream, ct).ConfigureAwait(false);
+                await SendClientInitAsync(stream, scp, ct).ConfigureAwait(false);
                 return;
             }
 
             // cmd=3：客户端的 ClientInit（手机拨我们时）或服务端的 ServerInit（我们拨手机时）
             if (cmd == 3)
             {
-                if (_clientMode)
+                if (scp.ClientMode)
                 {
-                    await HandleScpServerInitAsync(stream, data, ct).ConfigureAwait(false);
+                    await HandleScpServerInitAsync(stream, data, scp, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    await RespondScpInitAsync(stream, data, ct).ConfigureAwait(false);
+                    await RespondScpInitAsync(stream, data, scp, ct).ConfigureAwait(false);
                 }
 
                 return;
@@ -8083,18 +8443,18 @@ public sealed class OnetChannel : IDisposable
             // 否则对方 10 秒超时（"Timed out waiting for 10000 ms"）。
             if (cmd == 4)
             {
-                if (_clientMode)
+                if (scp.ClientMode)
                 {
                     // 这是服务端对我们 ClientFinish 的确认（只带类型）：SCP 完成，接着发 SyncSecure
                     _log.Info("ONet", $"SCP 服务端确认（cmd=4，{data.Length}B）—— SCP 完成，开始 sync_secure");
-                    await SendClientSyncSecureAsync(stream, ct).ConfigureAwait(false);
+                    await SendClientSyncSecureAsync(stream, scp, ct).ConfigureAwait(false);
                     return;
                 }
 
                 _log.Info("ONet", $"收到 SCP ClientFinish（{data.Length}B），回 cmd=4 确认");
-                await SendFrameAsync(stream, _myDirection, 0, OnetCodec.BuildPayload(4, ReadOnlySpan<byte>.Empty), ct)
+                await SendFrameAsync(stream, scp.MyDirection, 0, OnetCodec.BuildPayload(4, ReadOnlySpan<byte>.Empty), ct)
                     .ConfigureAwait(false);
-                HandleScpClientFinish(data);
+                HandleScpClientFinish(data, scp);
             }
 
             return;
@@ -8113,7 +8473,7 @@ public sealed class OnetChannel : IDisposable
         if (helloChannel is null)
         {
             // 别刷屏：DataBus 通道上未识别的明文帧很多，只留前 3 条样本够定位即可。
-            if (Interlocked.Increment(ref _unknownPlainLogs) <= 3)
+            if (Interlocked.Increment(ref scp.UnknownPlainLogs) <= 3)
             {
                 _log.Info("ONet", $"忽略非 hello 的明文帧（{frame.Payload.Length}B）：{LogSensitive.Text(Truncate(text, 80))}");
             }
@@ -8124,24 +8484,24 @@ public sealed class OnetChannel : IDisposable
         // 手机**主动连过来**（我们没拨）—— 这才是真正的「无感连接」入口。
         // 它是唯一不需要手机弹窗的路径：手机自己发起时走 kg/r 的 open-senseless，
         // sync 里天然声明 keyType=OOBKEY(2)，我们只要回显同一 channel 就能接上。
-        if (!_clientMode)
+        if (!scp.ClientMode)
         {
             if (helloChannel == "senseless")
             {
-                _log.Info("ONet", $"★ 手机主动连入（channel=senseless，{_peerIp ?? "?"}）—— 无感连接已成立，无需授权弹窗");
+                _log.Info("ONet", $"★ 手机主动连入（channel=senseless，{scp.PeerIp ?? "?"}）—— 无感连接已成立，无需授权弹窗");
             }
 
             // [GATE] 手机**主动拨入** = PC 侧唯一能看到的「手机端有新动作」。
-            //   PC 自己自动拨号（_clientMode=true）刻意不算 —— 断链后的自动重拨正是
+            //   PC 自己自动拨号（scp.ClientMode=true）刻意不算 —— 断链后的自动重拨正是
             //   每轮都重走一次 rsp→startCast 的元凶，不能拿它当放行信号。
-            PhoneInitiatedConnect?.Invoke(_peerIp ?? "?");
+            PhoneInitiatedConnect?.Invoke(scp.PeerIp ?? "?");
         }
 
         // 主动方向：对端回 hello（序号 = 我们的 + 1）。**不能再回 hello**，
         // 官方在这里发的是 sync（cmd=1 设备信息，53B）。
-        if (_clientMode)
+        if (scp.ClientMode)
         {
-            if (Interlocked.Exchange(ref _peerHelloSeen, 1) != 0)
+            if (Interlocked.Exchange(ref scp.PeerHelloSeen, 1) != 0)
             {
                 return;
             }
@@ -8149,22 +8509,22 @@ public sealed class OnetChannel : IDisposable
             _log.Info("ONet", $"对端回了 hello（channel={helloChannel}，序号 {helloSeq}）—— 我们改发 sync（cmd=1 设备信息，角色=客户端）");
 
             var syncPort = DataBusPort > 0 ? DataBusPort : Port;
-            var linkType = EffectiveOutgoingLinkType;
+            var linkType = scp.EffectiveLinkType;
             var syncPayload = OnetCodec.BuildDeviceInfo(CurrentName, syncPort, LocalModelId, linkType: linkType);
-            var syncFrame = OnetCodec.Encode(_myDirection, 0, syncPayload);
+            var syncFrame = OnetCodec.Encode(scp.MyDirection, 0, syncPayload);
             _log.Info("ONet", $"sync 帧 {syncFrame.Length}B（官方同形 53B，keyType={OnetCodec.SyncKeyType}"
                               + $" linkType={linkType}）：{Hex(syncFrame)}");
 
-            await SendFrameAsync(stream, _myDirection, 0, syncPayload, ct)
+            await SendFrameAsync(stream, scp.MyDirection, 0, syncPayload, ct)
                 .ConfigureAwait(false);
-            Interlocked.Exchange(ref _syncSent, 1);
+            Interlocked.Exchange(ref scp.SyncSent, 1);
             _log.Info("ONet", $"已发 sync：{CurrentName} / {LocalModelId} / DataBus 端口 {syncPort}"
                               + $" / keyType={OnetCodec.SyncKeyType}"
                               + $" / linkType={linkType}（{DescribeLinkType(linkType)}）");
             return;
         }
 
-        if (Interlocked.CompareExchange(ref _helloReplied, 1, 0) != 0)
+        if (Interlocked.CompareExchange(ref scp.HelloReplied, 1, 0) != 0)
         {
             return;
         }
@@ -8177,13 +8537,13 @@ public sealed class OnetChannel : IDisposable
         // 回 hello 必须**回显对端用过的 channel**：手机按自己那条 agent
         // （accept-senseless / accept-identify_pc_pair / accept-active_connection）匹配应答，
         // 一律回 active_connection 会让无感连接那条路对不上。
-        await SendFrameAsync(stream, _myDirection, OnetCodec.FirstFrameFlags,
+        await SendFrameAsync(stream, scp.MyDirection, OnetCodec.FirstFrameFlags,
                 OnetCodec.BuildHello(sessionId, channel: helloChannel), ct)
             .ConfigureAwait(false);
         _log.Info("ONet", $"已回 hello（channel={helloChannel}，序号 {sessionId}）");
 
         var advertisedPort = DataBusPort > 0 ? DataBusPort : Port;
-        await SendFrameAsync(stream, _myDirection, 0, OnetCodec.BuildDeviceInfo(CurrentName, advertisedPort, LocalModelId), ct)
+        await SendFrameAsync(stream, scp.MyDirection, 0, OnetCodec.BuildDeviceInfo(CurrentName, advertisedPort, LocalModelId), ct)
             .ConfigureAwait(false);
         _log.Info("ONet", $"已回设备信息：{CurrentName} / {LocalModelId} / DataBus 端口 {advertisedPort}"
                           + $" / keyType={OnetCodec.SyncKeyType} / linkType={OnetCodec.SyncLinkType}（{DescribeLinkType(OnetCodec.SyncLinkType)}）");
@@ -8197,7 +8557,7 @@ public sealed class OnetChannel : IDisposable
     ///   - protobuf SyncData <c>{1=2, 2={1=deviceId, 2=16B, 3=6B}}</c> -> 换成本机 deviceId，原样回显 #2/#3；
     ///   - 纯文本 <c>"interact hello"</c> -> 回 <c>"accept"</c>。
     /// </summary>
-    private async Task HandleSecurePayloadAsync(NetworkStream stream, byte direction, byte[] plaintext, CancellationToken ct)
+    private async Task HandleSecurePayloadAsync(NetworkStream stream, byte direction, byte[] plaintext, ScpSessionState scp, CancellationToken ct)
     {
         var text = TryReadText(plaintext);
         _log.Info("ONet", text is null
@@ -8212,10 +8572,17 @@ public sealed class OnetChannel : IDisposable
 
             // [*] 必须持久化、且长期复用同一对。实测手机会拿**上一轮**我们发的 alias 来做 AF 认证
             //   （13:15:47 那轮用的是 13:15:31 的 alias）；每轮随机生成会让 MAC 永远对不上。
-            var knownId = _peerDeviceId;
-            _peerDeviceId = sync.DeviceId;
+            var knownId = scp.PeerDeviceId;
+            scp.PeerDeviceId = sync.DeviceId;
 
-            if (_clientMode)
+            // 主动方向握手开始时就已登记为活跃连接，这里拿到真实 deviceId 后补写会话身份；
+            // 入站方向仍未认证，等 MarkConnectionTrusted 统一写入。
+            if (scp.CountedAsTrusted && !string.IsNullOrWhiteSpace(sync.DeviceId))
+            {
+                _peerDeviceId = NormalizePeerDeviceId(sync.DeviceId);
+            }
+
+            if (scp.ClientMode)
             {
                 // 主动方向：我们的 SyncSecure 已经先发过，这条是对端的应答，**不能再回**，
                 // 否则两边互回没完。下一步按官方顺序由客户端发 "interact hello"。
@@ -8231,21 +8598,21 @@ public sealed class OnetChannel : IDisposable
                 //   "reconnect interact hello" ← 已配对设备**重连**（24B）
                 // [!!] 但真机否决了后者：见 ReconnectHelloEnabled 注释 —— 手机回 interact msg error
                 //   并断开。所以这里默认恒发 "interact hello"（免授权要靠手机侧无感连接链路，见 docs）。
-                var isReconnect = ReconnectHelloEnabled && Volatile.Read(ref _peerWasPaired) != 0;
+                var isReconnect = ReconnectHelloEnabled && Volatile.Read(ref scp.PeerWasPaired) != 0;
                 var interactText = isReconnect ? "reconnect interact hello" : "interact hello";
                 Interlocked.Exchange(ref _interactHelloSentUtc, DateTime.UtcNow.Ticks);
-                await SendSecureAsync(stream, MyInteractDirection, Encoding.ASCII.GetBytes(interactText), ct)
+                await SendSecureAsync(stream, scp.InteractDirection, Encoding.ASCII.GetBytes(interactText), scp, ct)
                     .ConfigureAwait(false);
-                _log.Info("ONet", $"已发 {interactText}（dir=0x{MyInteractDirection:X2}，"
+                _log.Info("ONet", $"已发 {interactText}（dir=0x{scp.InteractDirection:X2}，"
                                   + (isReconnect ? "已配对 → 重连路径（手机不支持会回 interact msg error）" : "标准路径")
                                   + "；等对端回 accept）");
                 return;
             }
 
             // 入站（被动）方向：陌生设备必须先在 PC 端确认，才给 KSC；不能凭一次 SCP 握手就下发。
-            if (!_clientMode)
+            if (!scp.ClientMode)
             {
-                var peerAddr = _peerIp ?? string.Empty;
+                var peerAddr = scp.PeerIp ?? string.Empty;
                 var approve = InboundDeviceApproval;
                 var allowed = false;
                 if (approve is not null)
@@ -8255,8 +8622,8 @@ public sealed class OnetChannel : IDisposable
                         var context = new InboundApprovalContext(
                             sync.DeviceId,
                             peerAddr,
-                            _peerDeviceName,
-                            _peerModelId);
+                            scp.PeerDeviceName,
+                            scp.PeerModelId);
                         allowed = await approve(context).ConfigureAwait(false);
                     }
                     catch (Exception ex)
@@ -8277,8 +8644,16 @@ public sealed class OnetChannel : IDisposable
             var kscAlias = Convert.FromHexString(entry.Alias);
 
             var reply = OnetCodec.BuildScpSyncSecure(LocalDeviceId, ksc, kscAlias);
-            await SendSecureAsync(stream, MyCipherDirection, reply, ct).ConfigureAwait(false);
+            await SendSecureAsync(stream, scp.CipherDirection, reply, scp, ct).ConfigureAwait(false);
             _log.Info("ONet", $"已回 SyncSecure：本机 deviceId={LogSensitive.Hex(LocalDeviceId)} ksc={LogSensitive.Hex(ksc)} kscAlias={LogSensitive.Hex(kscAlias)}（按对端 {LogSensitive.Hex(sync.DeviceId)} 持久化）");
+
+            // 入站方向能走到这里说明已通过 InboundDeviceApproval（或本机已信任该设备），
+            // 这条连接从现在起才算已认证会话；HandleClientAsync 会在本次 Reply 结束后登记状态。
+            if (!scp.ClientMode)
+            {
+                scp.Trusted = true;
+            }
+
             return;
         }
 
@@ -8293,9 +8668,9 @@ public sealed class OnetChannel : IDisposable
             var printable = ExtractPrintable(plaintext);
             if (printable.Contains("connection conflict", StringComparison.OrdinalIgnoreCase))
             {
-                _log.Warn("ONet", $"对端拒绝连接（{_peerIp ?? "?"}）：accept connection conflict —— 手机已有 accept 连接"
+                _log.Warn("ONet", $"对端拒绝连接（{scp.PeerIp ?? "?"}）：accept connection conflict —— 手机已有 accept 连接"
                                   + "，通知 discovery 压退避（再拨只会被拒）");
-                if (_peerIp is { Length: > 0 } conflictIp)
+                if (scp.PeerIp is { Length: > 0 } conflictIp)
                 {
                     ConnectRejected?.Invoke(conflictIp);
                 }
@@ -8307,9 +8682,9 @@ public sealed class OnetChannel : IDisposable
                 // f1=65535=错误码，二进制头 + ASCII 尾所以 TryReadText 返回 null。
                 // 2026-11-01 22:44 起 11 轮全都这样，且每轮都被手机立刻断 TCP ——
                 // 必须让它可见，否则只会看到「发完 hello 就断」而不知道为什么。
-                _log.Warn("ONet", $"对端回 interact msg error（{_peerIp ?? "?"}）—— 手机不认这条 interact 文本，"
+                _log.Warn("ONet", $"对端回 interact msg error（{scp.PeerIp ?? "?"}）—— 手机不认这条 interact 文本，"
                                   + "已断开；改用标准 \"interact hello\"（OCONNECT_RECONNECT_HELLO 置 1 会复现）");
-                if (_peerIp is { Length: > 0 } badTextIp)
+                if (scp.PeerIp is { Length: > 0 } badTextIp)
                 {
                     ConnectRejected?.Invoke(badTextIp);
                 }
@@ -8319,7 +8694,7 @@ public sealed class OnetChannel : IDisposable
         }
 
         // 主动方向：对端回 accept = 手机认了这台 PC
-        if (_clientMode && text is "accept" or "reject")
+        if (scp.ClientMode && text is "accept" or "reject")
         {
             var sentAt = Interlocked.Read(ref _interactHelloSentUtc);
             var elapsedMs = sentAt > 0
@@ -8328,6 +8703,7 @@ public sealed class OnetChannel : IDisposable
 
             if (text == "accept")
             {
+                scp.Trusted = true;
                 // 不再重复抛 PeerStateChanged：那条在 TCP 连上时已经抛过，_onetLive 会重复计数
                 _log.Info("ONet", $"对端回 accept（发 interact hello 后 {elapsedMs}ms）"
                                   + $"—— 主动方向的 SCP / sync_secure / interact 全部完成（手机已认这台 PC）");
@@ -8339,21 +8715,21 @@ public sealed class OnetChannel : IDisposable
                 if (elapsedMs >= 2000)
                 {
                     _log.Warn("ONet", $"accept 延迟 {elapsedMs}ms —— 手机可能走了授权确认分支"
-                                      + $"（当前声明 keyType={OnetCodec.SyncKeyType} / linkType={EffectiveOutgoingLinkType}"
-                                      + $"（{DescribeLinkType(EffectiveOutgoingLinkType)}）；"
+                                      + $"（当前声明 keyType={OnetCodec.SyncKeyType} / linkType={scp.EffectiveLinkType}"
+                                      + $"（{DescribeLinkType(scp.EffectiveLinkType)}）；"
                                       + "未信任/首次连接声明 WLAN，由手机按正常流程确认；已信任的无感重连应声明 USB(3)）");
                 }
 
                 // 落「已确认配对」：这条只用于记录「手机确实认过这台 PC」。
                 // [!] 它**不用来**切 reconnect 重连文本（手机不认那条，回 interact msg error），
                 //   也不是免授权的凭据 —— 手机每次都用 sync 里的 keyType/linkType 重新判弹窗。
-                if (_peerDeviceId is { Length: > 0 } acceptedId)
+                if (scp.PeerDeviceId is { Length: > 0 } acceptedId)
                 {
                     _kscStore.MarkConfirmed(acceptedId);
                     _log.Info("ONet", $"已记下配对确认：{acceptedId}（KSC 确认记录用于后续会话，不替代手机侧授权判定）");
                 }
 
-                if (_peerIp is { Length: > 0 } acceptIp)
+                if (scp.PeerIp is { Length: > 0 } acceptIp)
                 {
                     InteractAccepted?.Invoke(acceptIp);
                 }
@@ -8366,7 +8742,7 @@ public sealed class OnetChannel : IDisposable
                                   + (elapsedMs >= 19000
                                       ? "延迟≈20s ⇒ 弹窗超时，用户没点或手机没弹出来"
                                       : "延迟 <20s ⇒ 用户点了「拒绝」，或手机侧另有拦截"));
-                if (_peerIp is { Length: > 0 } rejectIp)
+                if (scp.PeerIp is { Length: > 0 } rejectIp)
                 {
                     ConnectRejected?.Invoke(rejectIp);
                 }
@@ -8379,15 +8755,15 @@ public sealed class OnetChannel : IDisposable
         {
             // 手机发的是**裸字节**（不套 ScpWrapData），并且只认 6 字节 ASCII "accept"/"reject"
             //（反编译实证：Arrays.equals(payload, "accept".getBytes(UTF_8))）。
-            // 方向位 = _myDirection|0x01（交互位）。**不要加 0x08**：实测 0x35 手机认，
+            // 方向位 = scp.MyDirection|0x01（交互位）。**不要加 0x08**：实测 0x35 手机认，
             // 改成 0x3D 属于未验证的猜测（一轮真机成本高，不烧）。
-            var acceptDir = (byte)(_myDirection | 0x01);
-            await SendSecureAsync(stream, acceptDir, Encoding.ASCII.GetBytes("accept"), ct).ConfigureAwait(false);
+            var acceptDir = (byte)(scp.MyDirection | 0x01);
+            await SendSecureAsync(stream, acceptDir, Encoding.ASCII.GetBytes("accept"), scp, ct).ConfigureAwait(false);
             _log.Info("ONet", $"已回 {text} -> accept（dir=0x{acceptDir:X2}）");
 
             // 手机主动连过来这一趟本身就是「已配对」的实证，顺手落盘：
             // 之后我们主动拨号就能直接发 reconnect interact hello。
-            if (_peerDeviceId is { Length: > 0 } pairedId)
+            if (scp.PeerDeviceId is { Length: > 0 } pairedId)
             {
                 _kscStore.MarkConfirmed(pairedId);
                 _log.Info("ONet", $"已记下配对确认：{pairedId}（下次拨号走 reconnect 重连文本，期望免二次授权）");
@@ -8396,7 +8772,7 @@ public sealed class OnetChannel : IDisposable
             // [*] 关键一步：accept 之后手机只等 2000ms —— 它要的是 PC 反向 TCP 连它的 10153
             //   （CloudProbeConnection：连上即算通过，**不收发任何应用层数据**）。
             //   不做这一步，手机必定超时，然后回 "wlan connect failed, force do other connect" 并断开。
-            if (_peerIp is { Length: > 0 } ip)
+            if (scp.PeerIp is { Length: > 0 } ip)
             {
                 _ = Task.Run(() => ProbePeerAsync(ip, ct), CancellationToken.None);
             }
@@ -8408,14 +8784,14 @@ public sealed class OnetChannel : IDisposable
     }
 
     /// <summary>加密并发送一帧通道数据（body = 密文‖16B tag）。</summary>
-    private async Task SendSecureAsync(NetworkStream stream, byte direction, byte[] plaintext, CancellationToken ct)
+    private async Task SendSecureAsync(NetworkStream stream, byte direction, byte[] plaintext, ScpSessionState scp, CancellationToken ct)
     {
-        if (_scpChannelKey is null || _scpIvSpec is null)
+        if (scp.ScpChannelKey is null || scp.ScpIvSpec is null)
         {
             return;
         }
 
-        var body = ScpCrypto.EncryptChannel(_scpChannelKey, _scpIvSpec, plaintext);
+        var body = ScpCrypto.EncryptChannel(scp.ScpChannelKey, scp.ScpIvSpec, plaintext);
         // 出站也要留方向位证据：interact 交互位是否带上，只看这行就能核
         var preview = Encoding.ASCII.GetString(plaintext, 0, Math.Min(plaintext.Length, 32));
         var isText = plaintext.Length > 0 && plaintext.Length <= 32 && preview.All(c => c is >= ' ' and <= '~');
@@ -8486,41 +8862,41 @@ public sealed class OnetChannel : IDisposable
     /// 主动方向发 SCP ClientInit（`cmd=3`）。结构逐字节对照手机实发 135B
     /// （见 <see cref="OnetCodec.BuildScpClientInitData"/>），承诺值 = SHA-512(ClientFinish data)。
     /// </summary>
-    private async Task SendClientInitAsync(NetworkStream stream, CancellationToken ct)
+    private async Task SendClientInitAsync(NetworkStream stream, ScpSessionState scp, CancellationToken ct)
     {
-        if (Interlocked.CompareExchange(ref _clientInitSent, 1, 0) != 0)
+        if (Interlocked.CompareExchange(ref scp.ClientInitSent, 1, 0) != 0)
         {
             return;
         }
 
         var (privateKey, publicKey) = P256.GenerateKeyPair();
-        _scpPrivate = privateKey;
+        scp.ScpPrivate = privateKey;
 
-        _scpServerPublicX = EncodeCoordinate(P256.ToBytes(publicKey.X));
-        _scpServerPublicY = EncodeCoordinate(P256.ToBytes(publicKey.Y));
+        scp.ScpServerPublicX = EncodeCoordinate(P256.ToBytes(publicKey.X));
+        scp.ScpServerPublicY = EncodeCoordinate(P256.ToBytes(publicKey.Y));
 
         var random = new byte[32];
         RandomNumberGenerator.Fill(random);
-        _scpClientRandom = random;
+        scp.ScpClientRandom = random;
 
         var ivSpec = new byte[16];
         RandomNumberGenerator.Fill(ivSpec);
-        _scpIvSpec = ivSpec;
+        scp.ScpIvSpec = ivSpec;
 
         // 先造好 ClientFinish（承诺值就是对这串字节取哈希），确认了结构再发 ClientInit
-        _clientFinishData = OnetCodec.BuildScpClientFinishData(_scpServerPublicX, _scpServerPublicY, ivSpec);
-        var commitment = SHA512.HashData(_clientFinishData);
+        scp.ClientFinishData = OnetCodec.BuildScpClientFinishData(scp.ScpServerPublicX, scp.ScpServerPublicY, ivSpec);
+        var commitment = SHA512.HashData(scp.ClientFinishData);
 
         var initData = OnetCodec.BuildScpClientInitData(random, commitment);
-        _scpClientInitData = initData;
+        scp.ScpClientInitData = initData;
 
-        await SendFrameAsync(stream, _myDirection, 0, OnetCodec.BuildPayload(3, initData), ct)
+        await SendFrameAsync(stream, scp.MyDirection, 0, OnetCodec.BuildPayload(3, initData), ct)
             .ConfigureAwait(false);
 
         _log.Info("ONet", $"已发 SCP ClientInit（cmd=3，{initData.Length}B）：随机数={Hex(random)} 承诺值={Hex(commitment)} 套件={OnetCodec.ScpSuite}");
         _log.Info("ONet", $"SCP 本端随机数={Hex(random)}");
         _log.Info("ONet", $"SCP 本端私钥={Hex(privateKey)}");
-        _log.Info("ONet", $"SCP 本端公钥 X={Hex(_scpServerPublicX)}（{_scpServerPublicX.Length}B） Y={Hex(_scpServerPublicY)}（{_scpServerPublicY.Length}B）");
+        _log.Info("ONet", $"SCP 本端公钥 X={Hex(scp.ScpServerPublicX)}（{scp.ScpServerPublicX.Length}B） Y={Hex(scp.ScpServerPublicY)}（{scp.ScpServerPublicY.Length}B）");
         _log.Info("ONet", $"SCP ivSpec={Hex(ivSpec)}");
     }
 
@@ -8528,14 +8904,14 @@ public sealed class OnetChannel : IDisposable
     /// 主动方向收到服务端的 ServerInit（`cmd=3`，data 的 <c>#1=3</c>）：
     /// 算出 ECDH → 派生通道密钥 → 发 ClientFinish（`cmd=4`）。
     /// </summary>
-    private async Task HandleScpServerInitAsync(NetworkStream stream, byte[] serverInit, CancellationToken ct)
+    private async Task HandleScpServerInitAsync(NetworkStream stream, byte[] serverInit, ScpSessionState scp, CancellationToken ct)
     {
-        if (_scpServerInitData is not null)
+        if (scp.ScpServerInitData is not null)
         {
             return;     // 对端重复发 ServerInit，忽略
         }
 
-        if (_scpPrivate is null || _scpClientInitData is null || _clientFinishData is null)
+        if (scp.ScpPrivate is null || scp.ScpClientInitData is null || scp.ClientFinishData is null)
         {
             var preview = Convert.ToHexString(serverInit.AsSpan(0, Math.Min(serverInit.Length, 96))).ToLowerInvariant();
             _log.Warn("ONet", $"SCP ServerInit 来得太早（{serverInit.Length}B，前 96B={preview}）—— 本端 ClientInit 还没发出去");
@@ -8549,14 +8925,14 @@ public sealed class OnetChannel : IDisposable
             return;
         }
 
-        _scpServerInitData = serverInit;
-        _scpServerRandom = serverRandom;
+        scp.ScpServerInitData = serverInit;
+        scp.ScpServerRandom = serverRandom;
 
         _log.Info("ONet", $"收到 SCP ServerInit（cmd=3，{serverInit.Length}B）：随机数={Hex(serverRandom)} 套件={suite}");
         _log.Info("ONet", $"SCP 对端公钥 X={Hex(pubX)} Y={Hex(pubY)}");
 
         var peer = new P256.Point(P256.ToInt(pubX), P256.ToInt(pubY));
-        if (!P256.TryDeriveShared(_scpPrivate, peer, out var sharedX))
+        if (!P256.TryDeriveShared(scp.ScpPrivate, peer, out var sharedX))
         {
             _log.Warn("ONet", "SCP 对端公钥不在 P-256 曲线上，无法算共享密钥");
             return;
@@ -8568,11 +8944,11 @@ public sealed class OnetChannel : IDisposable
         {
             // transcript 顺序与被动方向一致（client_init ‖ server_init），只是这次我们是 client
             var keys = ScpCrypto.DeriveSessionKeys(
-                sharedX, _scpClientInitData, serverInit, weAreServer: false);
-            _scpChannelKey = keys.ChannelKey;
+                sharedX, scp.ScpClientInitData, serverInit, weAreServer: false);
+            scp.ScpChannelKey = keys.ChannelKey;
             _log.Info("ONet", $"SCP 通道密钥 GCM={Hex(keys.ChannelKey)}（收发同钥，nonce=ivSpec[0:12]）");
             _log.Info("ONet", $"SCP 方向密钥 client={Hex(keys.ClientSecret)} server={Hex(keys.ServerSecret)}");
-            PrepareUplinkCandidates(keys, serverInit, sharedX, _scpClientInitData, serverInit, weAreServer: false);
+            PrepareUplinkCandidates(keys, serverInit, sharedX, scp.ScpClientInitData, serverInit, weAreServer: false, scp);
         }
         catch (Exception ex)
         {
@@ -8580,9 +8956,9 @@ public sealed class OnetChannel : IDisposable
             return;
         }
 
-        await SendFrameAsync(stream, _myDirection, 0, OnetCodec.BuildPayload(4, _clientFinishData), ct)
+        await SendFrameAsync(stream, scp.MyDirection, 0, OnetCodec.BuildPayload(4, scp.ClientFinishData), ct)
             .ConfigureAwait(false);
-        _log.Info("ONet", $"已发 SCP ClientFinish（cmd=4，{_clientFinishData.Length}B）：公钥 X={Hex(_scpServerPublicX)} Y={Hex(_scpServerPublicY)} ivSpec={Hex(_scpIvSpec ?? Array.Empty<byte>())}");
+        _log.Info("ONet", $"已发 SCP ClientFinish（cmd=4，{scp.ClientFinishData.Length}B）：公钥 X={Hex(scp.ScpServerPublicX)} Y={Hex(scp.ScpServerPublicY)} ivSpec={Hex(scp.ScpIvSpec ?? Array.Empty<byte>())}");
     }
 
     /// <summary>
@@ -8598,7 +8974,7 @@ public sealed class OnetChannel : IDisposable
     /// 滑动窗口**都当候选，字段只要是连续 16B 就必然落在某个窗口里；再补上各方 ivSpec。</para>
     /// </summary>
     private void PrepareUplinkCandidates(ScpCrypto.ScpSessionKeys keys, byte[]? peerServerInit,
-        byte[] sharedX, byte[]? clientInitData, byte[]? serverInitData, bool weAreServer)
+        byte[] sharedX, byte[]? clientInitData, byte[]? serverInitData, bool weAreServer, ScpSessionState scp)
     {
         // 每次新握手都丢掉上一轮的候选钥匙；否则旧 _uplinkKey 会挡住这一轮的候选试解。
         // 环境变量显式注入的钥匙仍然优先保留。
@@ -8666,17 +9042,17 @@ public sealed class OnetChannel : IDisposable
         var ivCandidates = new List<byte[]>();
         if (peerServerInit is { Length: > 0 })
         {
-            ivCandidates.AddRange(AfUplinkCrypto.BuildIvCandidates(peerServerInit, _scpIvSpec));
+            ivCandidates.AddRange(AfUplinkCrypto.BuildIvCandidates(peerServerInit, scp.ScpIvSpec));
         }
-        else if (_scpIvSpec is { Length: > 0 })
+        else if (scp.ScpIvSpec is { Length: > 0 })
         {
-            ivCandidates.AddRange(AfUplinkCrypto.BuildIvCandidates(_scpIvSpec, _scpIvSpec));
+            ivCandidates.AddRange(AfUplinkCrypto.BuildIvCandidates(scp.ScpIvSpec, scp.ScpIvSpec));
         }
 
         _uplinkIvCandidates = ivCandidates;
         Interlocked.Exchange(ref _uplinkCrackAttempts, 0);   // 新一轮握手 ⇒ 允许再试一次
 
-        _log.Info("ONet", $"上行钥匙候选就绪（{_peerIp ?? "?"}）：{keyCandidates.Count} 个 key × "
+        _log.Info("ONet", $"上行钥匙候选就绪（{scp.PeerIp ?? "?"}）：{keyCandidates.Count} 个 key × "
                           + $"{ivCandidates.Count} 个 nonce（含"
                           + (alternativeApplied ? "「哈希/未哈希」两套 ikm" : "仅哈希 ikm")
                           + "），等第一条 payloadKind=0x04 帧试解");
@@ -8686,20 +9062,20 @@ public sealed class OnetChannel : IDisposable
     /// 主动方向的 sync_secure：把我们自己的 SyncSecure 加密发过去（被动方向是手机先发、我们回）。
     /// KSC 按对端 deviceId 持久化，和被动方向共用同一套 —— 换角色不该换密钥。
     /// </summary>
-    private async Task SendClientSyncSecureAsync(NetworkStream stream, CancellationToken ct)
+    private async Task SendClientSyncSecureAsync(NetworkStream stream, ScpSessionState scp, CancellationToken ct)
     {
-        if (_scpChannelKey is null || _scpIvSpec is null)
+        if (scp.ScpChannelKey is null || scp.ScpIvSpec is null)
         {
             _log.Warn("ONet", "SCP 通道密钥没就绪，跳过主动方向的 SyncSecure");
             return;
         }
 
-        if (Interlocked.CompareExchange(ref _clientSecureSent, 1, 0) != 0)
+        if (Interlocked.CompareExchange(ref scp.ClientSecureSent, 1, 0) != 0)
         {
             return;
         }
 
-        var peerId = _peerDeviceId;
+        var peerId = scp.PeerDeviceId;
         if (string.IsNullOrEmpty(peerId))
         {
             _log.Warn("ONet", "不知道对端 deviceId，SyncSecure 的 KSC 无法按对端持久化（先用本机 id 当键）");
@@ -8707,7 +9083,7 @@ public sealed class OnetChannel : IDisposable
         }
         else
         {
-            _peerDeviceId = peerId;
+            scp.PeerDeviceId = peerId;
         }
 
         // 「本轮之前手机已经接受过这台 PC」——决定后面发 interact hello 还是 reconnect interact hello。
@@ -8715,14 +9091,14 @@ public sealed class OnetChannel : IDisposable
         // 拿它当已配对会把首次连接也算进去（首次必须让手机弹一次授权，这是正常的）。
         // 必须在 GetOrCreate 之前查：它没有记录时会立刻建一条（未确认）。
         var wasPaired = _kscStore.IsConfirmed(peerId);
-        Interlocked.Exchange(ref _peerWasPaired, wasPaired ? 1 : 0);
+        Interlocked.Exchange(ref scp.PeerWasPaired, wasPaired ? 1 : 0);
 
         var entry = _kscStore.GetOrCreate(peerId);
         var ksc = Convert.FromHexString(entry.Ksc);
         var kscAlias = Convert.FromHexString(entry.Alias);
 
         var reply = OnetCodec.BuildScpSyncSecure(LocalDeviceId, ksc, kscAlias);
-        await SendSecureAsync(stream, MyCipherDirection, reply, ct).ConfigureAwait(false);
+        await SendSecureAsync(stream, scp.CipherDirection, reply, scp, ct).ConfigureAwait(false);
         _log.Info("ONet", $"已发 SyncSecure（主动方向）：本机 deviceId={LocalDeviceId} ksc={Hex(ksc)} kscAlias={Hex(kscAlias)}（按对端 {peerId} 持久化；"
                           + (wasPaired ? "该对端此前已配对 → 本轮按重连处理" : "首次见到该对端 → 本轮按首次配对处理（手机可能弹一次授权）")
                           + "）");
@@ -8732,19 +9108,19 @@ public sealed class OnetChannel : IDisposable
     /// 回应 SCP ClientInit（`cmd=3`）：解析出手机的随机数与承诺值（那 64B **不是公钥**），
     /// 生成我们自己的 P-256 临时密钥对与 32B 随机数，按抓包结构回 ServerInit。
     /// </summary>
-    private async Task RespondScpInitAsync(NetworkStream stream, byte[] clientInit, CancellationToken ct)
+    private async Task RespondScpInitAsync(NetworkStream stream, byte[] clientInit, ScpSessionState scp, CancellationToken ct)
     {
-        if (Interlocked.CompareExchange(ref _scpResponded, 1, 0) != 0)
+        if (Interlocked.CompareExchange(ref scp.ScpResponded, 1, 0) != 0)
         {
             return;
         }
 
-        _scpClientInitData = clientInit;
+        scp.ScpClientInitData = clientInit;
         var suite = OnetCodec.ScpSuite;
 
         if (OnetCodec.TryParseScpClientInit(clientInit, out var clientRandom, out var commitment, out var parsedSuite))
         {
-            _scpClientRandom = clientRandom;
+            scp.ScpClientRandom = clientRandom;
             suite = parsedSuite;
             _log.Info("ONet", $"SCP ClientInit：随机数={Hex(clientRandom)} 承诺值={Hex(commitment)} 套件={suite}");
         }
@@ -8759,27 +9135,27 @@ public sealed class OnetChannel : IDisposable
         }
 
         var (privateKey, publicKey) = P256.GenerateKeyPair();
-        _scpPrivate = privateKey;
+        scp.ScpPrivate = privateKey;
 
         // 坐标按 DER INTEGER 正规编码：去掉前导 0，最高位为 1 时才补 0x00。
         // 实测（2026-10-27）：无脑补 0x00 或该补不补都会出问题 ——
         //   - X 最高位为 1 却不补 -> 手机报 "Point encoding must use only non-negative integers"；
         //   - Y 最高位为 0 却补了 -> 手机重新序列化 ServerInit 后 transcript 与我们的不一致，密钥对不上。
-        _scpServerPublicX = EncodeCoordinate(P256.ToBytes(publicKey.X));
-        _scpServerPublicY = EncodeCoordinate(P256.ToBytes(publicKey.Y));
+        scp.ScpServerPublicX = EncodeCoordinate(P256.ToBytes(publicKey.X));
+        scp.ScpServerPublicY = EncodeCoordinate(P256.ToBytes(publicKey.Y));
 
         var random = new byte[32];
         RandomNumberGenerator.Fill(random);
-        _scpServerRandom = random;
+        scp.ScpServerRandom = random;
 
-        _scpServerInitData = OnetCodec.BuildScpServerInitData(random, _scpServerPublicX, _scpServerPublicY);
-        var payload = OnetCodec.BuildPayload(3, _scpServerInitData);
-        await SendFrameAsync(stream, _myDirection, 0, payload, ct).ConfigureAwait(false);
+        scp.ScpServerInitData = OnetCodec.BuildScpServerInitData(random, scp.ScpServerPublicX, scp.ScpServerPublicY);
+        var payload = OnetCodec.BuildPayload(3, scp.ScpServerInitData);
+        await SendFrameAsync(stream, scp.MyDirection, 0, payload, ct).ConfigureAwait(false);
 
         // 诊断用：临时私钥/随机数只写本地日志，便于离线复算（一次性密钥，连接结束即作废）
         _log.Info("ONet", $"SCP 本端随机数={Hex(random)}");
         _log.Info("ONet", $"SCP 本端私钥={Hex(privateKey)}");
-        _log.Info("ONet", $"SCP 本端公钥 X={Hex(_scpServerPublicX)}（{_scpServerPublicX.Length}B） Y={Hex(_scpServerPublicY)}（{_scpServerPublicY.Length}B）");
+        _log.Info("ONet", $"SCP 本端公钥 X={Hex(scp.ScpServerPublicX)}（{scp.ScpServerPublicX.Length}B） Y={Hex(scp.ScpServerPublicY)}（{scp.ScpServerPublicY.Length}B）");
         _log.Info("ONet", $"已回 SCP ServerInit（cmd=3，套件 {suite}）");
     }
 
@@ -8787,10 +9163,10 @@ public sealed class OnetChannel : IDisposable
     /// 收到 ClientFinish（`cmd=4`）：手机的真实临时公钥在这里。
     /// 算出 ECDH 共享密钥后跑候选搜索（确认值判 KDF，密文帧判布局）。
     /// </summary>
-    private void HandleScpClientFinish(byte[] clientFinish)
+    private void HandleScpClientFinish(byte[] clientFinish, ScpSessionState scp)
     {
-        if (_scpPrivate is null || _scpClientRandom is null || _scpServerRandom is null
-            || _scpServerInitData is null || _scpClientInitData is null)
+        if (scp.ScpPrivate is null || scp.ScpClientRandom is null || scp.ScpServerRandom is null
+            || scp.ScpServerInitData is null || scp.ScpClientInitData is null)
         {
             return;
         }
@@ -8801,8 +9177,8 @@ public sealed class OnetChannel : IDisposable
             return;
         }
 
-        _scpClientPublic = clientPublic;
-        _scpIvSpec = ivSpec;
+        scp.ScpClientPublic = clientPublic;
+        scp.ScpIvSpec = ivSpec;
         var peer = new P256.Point(
             P256.ToInt(clientPublic.AsSpan(0, 32)),
             P256.ToInt(clientPublic.AsSpan(32, 32)));
@@ -8810,7 +9186,7 @@ public sealed class OnetChannel : IDisposable
         _log.Info("ONet", $"SCP 对端公钥 X={Hex(clientPublic.AsSpan(0, 32).ToArray())} Y={Hex(clientPublic.AsSpan(32, 32).ToArray())}");
         _log.Info("ONet", $"SCP ivSpec={Hex(ivSpec)}");
 
-        if (!P256.TryDeriveShared(_scpPrivate, peer, out var sharedX))
+        if (!P256.TryDeriveShared(scp.ScpPrivate, peer, out var sharedX))
         {
             _log.Warn("ONet", "SCP 对端公钥不在 P-256 曲线上，无法算共享密钥");
             return;
@@ -8819,26 +9195,26 @@ public sealed class OnetChannel : IDisposable
         _log.Info("ONet", $"SCP 共享密钥 X={Hex(sharedX)}");
 
         var material = new ScpCrypto.ScpMaterial(
-            ClientRandom: _scpClientRandom,
-            ServerRandom: _scpServerRandom,
+            ClientRandom: scp.ScpClientRandom,
+            ServerRandom: scp.ScpServerRandom,
             ClientPublicRaw: clientPublic,
-            ServerPublicRaw: Concat(_scpServerPublicX, _scpServerPublicY),
+            ServerPublicRaw: Concat(scp.ScpServerPublicX, scp.ScpServerPublicY),
             SharedX: sharedX,
             Confirm: ivSpec,
-            ClientInitData: _scpClientInitData,
-            ServerInitData: _scpServerInitData);
+            ClientInitData: scp.ScpClientInitData,
+            ServerInitData: scp.ScpServerInitData);
 
-        _scpMaterial = material;
+        scp.ScpMaterial = material;
 
         // 按已解出的链条派生通道密钥（官方实现同款），并把结果记日志
         try
         {
             var keys = ScpCrypto.DeriveSessionKeys(
-                sharedX, _scpClientInitData, _scpServerInitData, weAreServer: true);
-            _scpChannelKey = keys.ChannelKey;
+                sharedX, scp.ScpClientInitData, scp.ScpServerInitData, weAreServer: true);
+            scp.ScpChannelKey = keys.ChannelKey;
             _log.Info("ONet", $"SCP 通道密钥 GCM={Hex(keys.ChannelKey)}（收发同钥，nonce=ivSpec[0:12]）");
             _log.Info("ONet", $"SCP 方向密钥 client={Hex(keys.ClientSecret)} server={Hex(keys.ServerSecret)}");
-            PrepareUplinkCandidates(keys, _scpServerInitData, sharedX, _scpClientInitData, _scpServerInitData, weAreServer: true);
+            PrepareUplinkCandidates(keys, scp.ScpServerInitData, sharedX, scp.ScpClientInitData, scp.ScpServerInitData, weAreServer: true, scp);
         }
         catch (Exception ex)
         {
@@ -8851,25 +9227,25 @@ public sealed class OnetChannel : IDisposable
             _log.Info("ONet", "SCP 材料 " + line);
         }
 
-        RunScpSearch();
+        RunScpSearch(scp);
     }
 
     /// <summary>跑一遍候选搜索并把结论写日志（密文帧每来一个就重跑，直到命中）。</summary>
-    private void RunScpSearch()
+    private void RunScpSearch(ScpSessionState scp)
     {
-        if (_scpMaterial is null || _scpSolved || _scpCipherFrames.Count == 0 || _scpCipherFrames.Count > 6)
+        if (scp.ScpMaterial is null || scp.ScpSolved || scp.ScpCipherFrames.Count == 0 || scp.ScpCipherFrames.Count > 6)
         {
             return;
         }
 
-        var frames = _scpCipherFrames.Count > 4
-            ? _scpCipherFrames.GetRange(0, 4)
-            : _scpCipherFrames.ToList();
+        var frames = scp.ScpCipherFrames.Count > 4
+            ? scp.ScpCipherFrames.GetRange(0, 4)
+            : scp.ScpCipherFrames.ToList();
 
         List<string> report;
         try
         {
-            report = ScpCrypto.Search(_scpMaterial, frames);
+            report = ScpCrypto.Search(scp.ScpMaterial, frames);
         }
         catch (Exception ex)
         {
@@ -8882,7 +9258,7 @@ public sealed class OnetChannel : IDisposable
             _log.Info("ONet", "SCP " + line);
         }
 
-        _scpSolved = report.Any(line => line.StartsWith("***", StringComparison.Ordinal));
+        scp.ScpSolved = report.Any(line => line.StartsWith("***", StringComparison.Ordinal));
     }
 
     private static string Hex(byte[] data) => Convert.ToHexString(data).ToLowerInvariant();
@@ -8924,19 +9300,19 @@ public sealed class OnetChannel : IDisposable
         await stream.FlushAsync(ct).ConfigureAwait(false);
     }
 
-    private void Report(string peer, OnetCodec.Frame frame)    {
+    private void Report(string peer, OnetCodec.Frame frame, ScpSessionState scp)    {
         // 加密帧（SCP 之后）payload 不是合法 protobuf，按密文处理
         var hasEnvelope = OnetCodec.TryParsePayload(frame.Payload, out var cmd, out var data);
 
         if (!hasEnvelope)
         {
-            if (_scpChannelKey is null)
+            if (scp.ScpChannelKey is null)
             {
                 _log.Info("ONet", $"帧 dir=0x{frame.Direction:X2} len={frame.Payload.Length}（密文）{Convert.ToHexString(frame.Payload).ToLowerInvariant()}");
 
                 // 还没拿到通道密钥时才需要穷举（老路径）；一旦解出就不再跑
-                _scpCipherFrames.Add((frame.Direction, frame.Payload));
-                RunScpSearch();
+                scp.ScpCipherFrames.Add((frame.Direction, frame.Payload));
+                RunScpSearch(scp);
             }
             else
             {

@@ -544,14 +544,14 @@ public partial class ShellWindow : Window
     {
         if (_quickPanel is { IsLoaded: true } panel)
         {
-            if (panel.IsVisible)
+            if (panel.IsVisible && !panel.IsHiding)
             {
                 panel.HidePanel();
                 return;
             }
 
-            // 托盘那一下会先让面板失活并自动 Hide，随后 Toggle 才到；
-            // 不吞掉这一次，面板会“关了又开”。
+            // 托盘那一下会先让面板失焦并自动收起，随后 Toggle 才到；
+            // 收起动画期间 IsVisible 仍为 true，先用 guard 吞掉这一次，避免“关了又弹回来”。
             if (panel.ConsumeAutoHideGuard())
             {
                 return;
@@ -592,16 +592,36 @@ public partial class ShellWindow : Window
 
     private void OnEarbudsAutoShowRequested(DeviceInfo _)
     {
-        Dispatcher.BeginInvoke(new Action(ShowQuickPanelEarbuds));
+        Dispatcher.BeginInvoke(new Action(ShowQuickPanelCompactEarbuds));
     }
 
-    /// <summary>设置里开启「自动扫描耳机」后，耳机连上时直接弹耳机页。</summary>
+    /// <summary>连接上耳机后弹出快捷面板的精简耳机卡（和 TwsController 浮窗一致，由快捷面板同一窗口控制）。</summary>
+    public void ShowQuickPanelCompactEarbuds()
+    {
+        if (_quickPanel is { IsLoaded: true } panel)
+        {
+            // 用户已经在用快捷面板就别抢页面；收起动画中则直接重新滑出来。
+            if (panel.IsVisible && !panel.IsHiding)
+            {
+                return;
+            }
+
+            panel.PresentEarbudsCompact();
+            return;
+        }
+
+        _quickPanel = new QuickPanelWindow(this);
+        _quickPanel.Closed += (_, _) => _quickPanel = null;
+        _quickPanel.PresentEarbudsCompact();
+    }
+
+    /// <summary>直接展开快捷面板的完整耳机页（手动入口 / 兼容旧调用）。</summary>
     public void ShowQuickPanelEarbuds()
     {
         if (_quickPanel is { IsLoaded: true } panel)
         {
             panel.ShowEarbudsPage();
-            if (!panel.IsVisible)
+            if (!panel.IsVisible || panel.IsHiding)
             {
                 panel.Present();
             }

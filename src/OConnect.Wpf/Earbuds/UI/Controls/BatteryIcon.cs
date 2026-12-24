@@ -26,6 +26,14 @@ public sealed class BatteryIcon : FrameworkElement
         nameof(LowBrush), typeof(Brush), typeof(BatteryIcon),
         new FrameworkPropertyMetadata(Brushes.IndianRed, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    public static readonly DependencyProperty IsChargingProperty = DependencyProperty.Register(
+        nameof(IsCharging), typeof(bool), typeof(BatteryIcon),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty ChargingBrushProperty = DependencyProperty.Register(
+        nameof(ChargingBrush), typeof(Brush), typeof(BatteryIcon),
+        new FrameworkPropertyMetadata(Brushes.LimeGreen, FrameworkPropertyMetadataOptions.AffectsRender));
+
     public int Percent
     {
         get => (int)GetValue(PercentProperty);
@@ -50,6 +58,18 @@ public sealed class BatteryIcon : FrameworkElement
         set => SetValue(LowBrushProperty, value);
     }
 
+    public bool IsCharging
+    {
+        get => (bool)GetValue(IsChargingProperty);
+        set => SetValue(IsChargingProperty, value);
+    }
+
+    public Brush ChargingBrush
+    {
+        get => (Brush)GetValue(ChargingBrushProperty);
+        set => SetValue(ChargingBrushProperty, value);
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         var w = ActualWidth;
@@ -57,7 +77,19 @@ public sealed class BatteryIcon : FrameworkElement
         if (w <= 2 || h <= 2) return;
 
         var stroke = StrokeBrush ?? Brushes.Gray;
-        var fill = Percent >= 0 && Percent < 20 ? (LowBrush ?? Brushes.IndianRed) : (FillBrush ?? Brushes.DeepSkyBlue);
+        var charging = IsCharging;
+        var chargingBrush = ChargingBrush ?? Brushes.LimeGreen;
+        Brush fill;
+        // 充电时整只电池（描边、端子、填充）都改成充电色，低电量也不再用红色，一眼能看出正在充电。
+        if (charging)
+        {
+            stroke = chargingBrush;
+            fill = chargingBrush;
+        }
+        else
+        {
+            fill = Percent >= 0 && Percent < 20 ? (LowBrush ?? Brushes.IndianRed) : (FillBrush ?? Brushes.DeepSkyBlue);
+        }
 
         var penW = Math.Max(1.0, w * 0.06);
         var margin = 1.0;

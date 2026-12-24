@@ -45,7 +45,7 @@ public static class ThemeManager
         ThemeChanged?.Invoke();
     }
 
-    /// <summary>把强调色及其 hover/pressed/soft 变体写进应用资源，覆盖调色板里的固定橙色。</summary>
+    /// <summary>把强调色及其 hover/pressed/soft 变体写进应用资源，覆盖调色板里的默认蓝色。</summary>
     public static void ApplyAccent(string? hex)
     {
         if (Application.Current is null || !AccentSettings.TryParse(hex, out var accent))

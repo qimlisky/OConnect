@@ -60,10 +60,17 @@ public sealed class EarbudsHost
     /// <summary>自动识别当前是否开着（面板上要显示这一项）。</summary>
     public bool AutoDetectEnabled => _auto?.Enabled ?? false;
 
+    /// <summary>连接上耳机后是否自动弹出快捷面板的精简耳机卡（在快捷面板耳机页齿轮菜单里控制，默认开）。</summary>
+    public bool ConnectPopupEnabled
+    {
+        get => Settings.GetBool("connect_popup", true);
+        set => Settings.Set("connect_popup", value);
+    }
+
     public event Action<string>? HintChanged;
     public event Action<bool>? AutoDetectChanged;
 
-    /// <summary>自动扫描发现耳机并接管后，请求 UI 弹出耳机面板（由设置项 auto_scan_popup 控制）。</summary>
+    /// <summary>耳机连接成功后请求 UI 弹出精简耳机卡（由 connect_popup 控制）。</summary>
     public event Action<DeviceInfo>? AutoShowRequested;
 
     public string DetectHint { get; private set; } = "";
@@ -85,7 +92,7 @@ public sealed class EarbudsHost
             return;
         }
 
-        var enabled = Settings.GetBool("auto_scan_popup", false);
+        var enabled = Settings.GetBool("auto_scan_popup", true);
 
         _auto = new AutoConnectManager(Hub, Settings) { AutoShow = enabled };
         _auto.Hint += hint => SetHint(hint);
@@ -94,11 +101,7 @@ public sealed class EarbudsHost
         {
             AppLog.Runtime($"[earbuds] 自动扫描到已连接耳机：{LogSensitive.Text(info.Name)}（{LogSensitive.Text(info.Mac)}）");
             Hub.ConnectDevice(info);
-
-            if (_auto?.AutoShow == true)
-            {
-                AutoShowRequested?.Invoke(info);
-            }
+            // 弹窗统一走 OnConnectedChanged：等真的连上后再弹，手动选择设备也生效。
         };
 
         _auto.SetEnabled(enabled);
@@ -111,10 +114,6 @@ public sealed class EarbudsHost
         Settings.Set("auto_scan_popup", enabled);
         Settings.Set("auto_detect", enabled);
         _auto?.SetEnabled(enabled);
-        if (_auto is not null)
-        {
-            _auto.AutoShow = enabled;
-        }
 
         if (enabled)
         {
@@ -202,6 +201,11 @@ public sealed class EarbudsHost
         Settings.Set("last_device_mac", info.Mac);
         Settings.Set("last_device_name", info.Name);
         Settings.Set("last_device_vendor", VendorNames.ToKey(info.Vendor));
+
+        if (ConnectPopupEnabled)
+        {
+            AutoShowRequested?.Invoke(info);
+        }
     }
 
     private void SetHint(string hint)

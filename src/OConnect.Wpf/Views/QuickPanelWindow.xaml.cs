@@ -7,7 +7,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using OConnect.Core.Cast;
 using OConnect.Core.Infrastructure;
 using OConnect.Core.Models;
@@ -65,19 +67,22 @@ public partial class QuickPanelWindow : Window
         }
     }
 
-    private const int SlideDurationMs = 190;
-    private const double SlideDistanceRatio = 0.42;
+    private const int SlideDurationMs = 300;
+    private const int HideSlideDurationMs = 300;
     private const long AutoHideToggleGuardMs = 350;
+    private const int AutoPopupDurationMs = 10000;
+
+    private enum PanelPhase
+    {
+        Idle,
+        Showing,
+        Hiding,
+    }
 
     private readonly ShellWindow _shell;
     private readonly ObservableCollection<PanelAppTile> _panelApps = new();
-    private EventHandler? _slideTick;
-    private Stopwatch? _slideClock;
-    private double _slideFromTop;
-    private double _slideToTop;
-    private double _slideLastTop = double.MinValue;
-    private CacheMode? _slideCache;
-    private bool _slideCacheActive;
+    private PanelPhase _phase = PanelPhase.Idle;
+    private int _animToken;
 
     private bool _appPanelOpen;
     private bool _noticeHistoryOpen;
@@ -89,6 +94,9 @@ public partial class QuickPanelWindow : Window
     private bool _placed;
     private double _savedLeft;
     private double _savedBottom;
+    private bool _compactEarbudsMode;
+    private bool _autoPopup;
+    private DispatcherTimer? _autoCloseTimer;
 
     /// <summary>Show 到滑入起点之间这段过程里，禁止任何“顺手归位”，否则会在错误位置合成旧表面。</summary>
     private bool _presenting;
@@ -99,11 +107,6 @@ public partial class QuickPanelWindow : Window
     private double _perfPlaceMs;
     private double _perfHeight;
     private bool _perfFirstShow;
-    private bool _slidePerfPending;
-    private int _slideFrames;
-    private double _slideMaxGapMs;
-    private double _slideLastMs;
-    private string _slideStopReason = "interrupt";
 
     public QuickPanelWindow(ShellWindow shell)
     {
@@ -138,12 +141,17 @@ public partial class QuickPanelWindow : Window
         };
         Closed += (_, _) =>
         {
-            StopSlideAnimation();
+            StopAutoCloseTimer();
+            EarbudsPanelHost.HeaderDragRequested -= OnEarbudsHeaderDragRequested;
+            ResetAnimationState();
             AppHost.Current.Devices.Changed -= OnDeviceStoreChanged;
             AppHost.Current.Notifications.Items.CollectionChanged -= OnNoticeHistoryChanged;
         };
         Deactivated += OnDeactivated;
         PreviewKeyDown += OnPreviewKeyDown;
+        PreviewMouseDown += (_, _) => ResetAutoCloseTimer();
+        PreviewMouseWheel += (_, _) => ResetAutoCloseTimer();
+        EarbudsPanelHost.HeaderDragRequested += OnEarbudsHeaderDragRequested;
 
         // SizeToContent=Height 默认是「顶边不动、往下长」，展开内容会把面板底边顶到屏幕外。
         // 这里统一按「底边钉住、顶边往上长」处理，和 WinUI 面板的行为一致。
@@ -153,7 +161,13 @@ public partial class QuickPanelWindow : Window
         // 面板被 125% 换算成半像素，边框和字都糊。
         DpiChanged += (_, _) =>
         {
-            StopSlideAnimation();
+            if (_phase == PanelPhase.Hiding)
+            {
+                return;
+            }
+
+            StopAnimationKeepCurrent();
+            Opacity = 1;
             MaxHeight = Interop.MonitorDpi.PrimaryWorkAreaDip().Height - 40;
             RefreshPanelHeight();
             PlaceBottomRight();
@@ -164,7 +178,7 @@ public partial class QuickPanelWindow : Window
     {
         // 滑入动画期间只管竖向位移，别让尺寸回调改 Top 和目标打架；
         // Show→滑入起点这段也不能归位，否则旧表面会在目标位置合成出来。
-        if (!_placed || !IsVisible || _presenting || _slideTick is not null)
+        if (!_placed || !IsVisible || _presenting || _phase != PanelPhase.Idle)
         {
             return;
         }
@@ -197,28 +211,39 @@ public partial class QuickPanelWindow : Window
         Top = MonitorDpi.SnapToPixel(top, VisualTreeHelper.GetDpi(this).DpiScaleX);
     }
 
+    /// <summary>收起动画进行中。托盘点击要在动画期间判断“同一次失焦自动收起”，避免又弹回来。</summary>
+    public bool IsHiding => _phase == PanelPhase.Hiding;
+
     /// <summary>
-    /// 和 WinUI 原版一致：显示时从下方滑上来，点面板外面/别的程序就收起；
-    /// 收起时只是 Hide，不销毁窗口，所以再点托盘还是同一个面板。
+    /// 和 TwsController 的浮窗一致：300ms QuarticEaseOut 从屏幕下方滑入 + 淡入，
+    /// 收起时反向滑出 + 淡出再 Hide。
     /// </summary>
     public void Present(bool animate = true)
     {
         _lastAutoHideTick = 0;
 
-        if (IsVisible && Opacity >= 1)
+        if (IsVisible && _phase == PanelPhase.Showing)
         {
             Activate();
             WindowFront.BringToFront(this);
             return;
         }
 
+        if (IsVisible && _phase == PanelPhase.Idle && Opacity >= 0.999)
+        {
+            Activate();
+            WindowFront.BringToFront(this);
+            return;
+        }
+
+        var wasHiding = IsVisible && _phase == PanelPhase.Hiding;
+        var resumeTop = Top;
+        var resumeOpacity = Opacity;
+
         // 关键：窗口 Hide 后 DWM 会留着上一次那张“可见”的表面，
-        // Show 的那一帧会先把旧表面原样合成出来。之前的做法是 Show 后先
-        // PlaceBottomRight 到目标位，再设滑入起点 —— 旧表面就在目标位置闪一下。
-        // 现在顺序反过来：屏幕外 Show → 屏幕外完成布局 → 直接落到滑入起点
-        // 才把不透明度打成 1，全程不会在目标位置出现任何一帧。
+        // Show 的那一帧会先把旧表面原样合成出来。先保持透明度 0、在屏幕外完成布局，
+        // 再落到滑入起点开始动画；收起时也一样滑出屏幕并淡出后才 Hide。
         _presenting = true;
-        Opacity = 0;
         var perf = Stopwatch.StartNew();
         _perfFirstShow = !IsVisible;
         _perfShowMs = _perfLayoutMs = _perfPlaceMs = 0;
@@ -227,8 +252,13 @@ public partial class QuickPanelWindow : Window
         {
             if (!IsVisible)
             {
+                Opacity = 0;
                 Show();
                 _perfShowMs = perf.Elapsed.TotalMilliseconds;
+            }
+            else
+            {
+                StopAnimationKeepCurrent();
             }
 
             RefreshDevice();
@@ -245,25 +275,22 @@ public partial class QuickPanelWindow : Window
             _perfHeight = height;
             if (animate)
             {
-                StopSlideAnimation();
-                Top = targetTop + height * SlideDistanceRatio;
-                Opacity = 1;
-                Activate();
-                WindowFront.BringToFront(this);
-
-                // 不用 DoubleAnimation 直接动 Window.Top：WPF 每帧都会走属性动画 + SetWindowPos，
-                // 掉帧时看起来一顿一顿。改成 CompositionTarget.Rendering 自己按时间推进，
-                // 只在整数 Top 变化时移动窗口，和 WinUI 的 SlideIntoPlace 一样。
-                StartSlide(targetTop);
+                var area = Interop.MonitorDpi.PrimaryWorkAreaDip();
+                var startTop = wasHiding
+                    ? Math.Max(resumeTop, targetTop)
+                    : Math.Max(targetTop, area.Bottom);
+                var startOpacity = wasHiding ? Math.Clamp(resumeOpacity, 0, 1) : 0;
+                StartShowAnimation(targetTop, startTop, startOpacity);
             }
             else
             {
-                StopSlideAnimation();
+                StopAnimationKeepCurrent();
                 Top = targetTop;
                 Opacity = 1;
+                _phase = PanelPhase.Idle;
                 Activate();
                 WindowFront.BringToFront(this);
-                WritePresentPerf("instant", 0, 0, 0);
+                WritePresentPerf("instant", 0);
             }
         }
         finally
@@ -274,7 +301,7 @@ public partial class QuickPanelWindow : Window
 
     public void HidePanel(bool autoHide = false)
     {
-        if (!IsVisible)
+        if (!IsVisible || _phase == PanelPhase.Hiding)
         {
             return;
         }
@@ -288,14 +315,91 @@ public partial class QuickPanelWindow : Window
             _lastAutoHideTick = 0;
         }
 
-        StopSlideAnimation();
-        Opacity = 0;
+        StopAnimationKeepCurrent();
+        var fromTop = Top;
+        var fromOpacity = Opacity;
+        var area = Interop.MonitorDpi.PrimaryWorkAreaDip();
+        var targetTop = area.Bottom + 12;
+        var token = ++_animToken;
+        _phase = PanelPhase.Hiding;
 
-        // Hide 之后 DWM 还留着这张表面；先挪到工作区下方再 Hide，
-        // 下次 Show 第一帧即便复用旧表面也不在屏幕里，看不见闪。
-        // Hide 要排在内容重排之前：重排里的 PlaceBottomRight 会把窗口挪回屏幕内。
-        Top = Interop.MonitorDpi.PrimaryWorkAreaDip().Bottom + 40;
+        var duration = TimeSpan.FromMilliseconds(HideSlideDurationMs);
+        var topAnimation = new DoubleAnimation(fromTop, targetTop, duration)
+        {
+            EasingFunction = new QuarticEase { EasingMode = EasingMode.EaseOut }
+        };
+        var fadeAnimation = new DoubleAnimation(fromOpacity, 0, duration)
+        {
+            EasingFunction = new QuarticEase { EasingMode = EasingMode.EaseOut }
+        };
+        topAnimation.Completed += (_, _) => CompleteHide(token);
+        BeginAnimation(TopProperty, topAnimation);
+        BeginAnimation(OpacityProperty, fadeAnimation);
+    }
+
+    private void StartShowAnimation(double targetTop, double startTop, double startOpacity)
+    {
+        StopAnimationKeepCurrent();
+        var token = ++_animToken;
+        _phase = PanelPhase.Showing;
+
+        Top = startTop;
+        Opacity = startOpacity;
+
+        var duration = TimeSpan.FromMilliseconds(SlideDurationMs);
+        var topAnimation = new DoubleAnimation(startTop, targetTop, duration)
+        {
+            EasingFunction = new QuarticEase { EasingMode = EasingMode.EaseOut }
+        };
+        var fadeAnimation = new DoubleAnimation(startOpacity, 1, duration)
+        {
+            EasingFunction = new QuarticEase { EasingMode = EasingMode.EaseOut }
+        };
+        topAnimation.Completed += (_, _) =>
+        {
+            if (token != _animToken)
+            {
+                return;
+            }
+
+            // 先把终点写回基础值，再撤掉 HoldEnd 动画；否则之后直接改 Top 会被动画持有。
+            Top = targetTop;
+            Opacity = 1;
+            BeginAnimation(TopProperty, null);
+            BeginAnimation(OpacityProperty, null);
+            _phase = PanelPhase.Idle;
+            WritePresentPerf("show", SlideDurationMs);
+        };
+
+        BeginAnimation(TopProperty, topAnimation);
+        BeginAnimation(OpacityProperty, fadeAnimation);
+        Activate();
+        WindowFront.BringToFront(this);
+    }
+
+    private void CompleteHide(int token)
+    {
+        if (token != _animToken)
+        {
+            return;
+        }
+
+        var area = Interop.MonitorDpi.PrimaryWorkAreaDip();
+        // 先挪到工作区下方再 Hide，DWM 留下的旧表面不会落在屏幕里。
+        Top = area.Bottom + 40;
+        Opacity = 0;
+        BeginAnimation(TopProperty, null);
+        BeginAnimation(OpacityProperty, null);
+        _phase = PanelPhase.Idle;
         Hide();
+
+        StopAutoCloseTimer();
+        _autoPopup = false;
+        if (_compactEarbudsMode)
+        {
+            _compactEarbudsMode = false;
+            ApplyCompactEarbudsMode(false);
+        }
 
         // 面板收起后不马上回收：下次展开最贵的是应用列表（HTTP 拉取 + 100 多张 WebP 解码）
         // 和通知行，这些对象都留在 _panelApps / 静态图标缓存里继续用。
@@ -315,6 +419,28 @@ public partial class QuickPanelWindow : Window
         AppCastPanel.Visibility = Visibility.Collapsed;
         AppCastChevron.Text = "\uE76C";
         SetNoticeHistoryOpen(false);
+    }
+
+    /// <summary>立即撤掉正在跑的滑入/滑出动画，但保留当前 Top 与 Opacity 作为新的基础值。</summary>
+    private void StopAnimationKeepCurrent()
+    {
+        var top = Top;
+        var opacity = Opacity;
+        _animToken++;
+        _phase = PanelPhase.Idle;
+        Top = top;
+        Opacity = opacity;
+        BeginAnimation(TopProperty, null);
+        BeginAnimation(OpacityProperty, null);
+    }
+
+    /// <summary>窗口关闭/销毁时只清理动画状态，不再改位置。</summary>
+    private void ResetAnimationState()
+    {
+        _animToken++;
+        _phase = PanelPhase.Idle;
+        BeginAnimation(TopProperty, null);
+        BeginAnimation(OpacityProperty, null);
     }
 
     /// <summary>托盘点击和「失活自动收起」在同一物理点击里发生时，吞掉随后那次 Toggle。</summary>
@@ -340,118 +466,19 @@ public partial class QuickPanelWindow : Window
         HidePanel(autoHide: true);
     }
 
-    private void StartSlide(double targetTop)
-    {
-        StopSlideAnimation();
-
-        // 滑入期间内容完全不动，缓存成一张位图；窗口只需移动这张缓存，不再每帧重排文字和图标。
-        _slideCache = PanelRoot.CacheMode;
-        _slideCacheActive = true;
-        PanelRoot.CacheMode = new BitmapCache
-        {
-            SnapsToDevicePixels = true,
-            EnableClearType = false,
-        };
-
-        _slideFromTop = Top;
-        _slideToTop = targetTop;
-        _slideLastTop = double.MinValue;
-        _slideClock = Stopwatch.StartNew();
-        _slideFrames = 0;
-        _slideMaxGapMs = 0;
-        _slideLastMs = 0;
-        _slideStopReason = "interrupt";
-        _slidePerfPending = true;
-        var tick = new EventHandler(OnSlideTick);
-        _slideTick = tick;
-        CompositionTarget.Rendering += tick;
-    }
-
-    private void OnSlideTick(object? sender, EventArgs e)
-    {
-        if (_slideClock is null)
-        {
-            return;
-        }
-
-        var nowMs = _slideClock.Elapsed.TotalMilliseconds;
-        if (_slideLastMs > 0.5)
-        {
-            var gap = nowMs - _slideLastMs;
-            if (gap > _slideMaxGapMs)
-            {
-                _slideMaxGapMs = gap;
-            }
-        }
-
-        _slideLastMs = nowMs;
-        _slideFrames++;
-
-        var progress = nowMs / SlideDurationMs;
-        if (progress >= 1)
-        {
-            var targetTop = _slideToTop;
-            _slideStopReason = "done";
-            StopSlideAnimation();
-            Top = targetTop;
-            return;
-        }
-
-        // CubicEaseOut 的等价曲线；每帧只算一次标量，不碰布局。
-        var eased = 1 - Math.Pow(1 - progress, 3);
-        var top = _slideFromTop + (_slideToTop - _slideFromTop) * eased;
-
-        // 对齐到「整设备像素」而不是整 DIP：125% 下 1 DIP = 1.25 px，
-        // 按 DIP 取整每帧会落在半像素上，滑入过程文字一直抖着发虚。
-        var scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        var snapped = MonitorDpi.SnapToPixel(top, scale);
-        if (Math.Abs(snapped - _slideLastTop) < 0.01)
-        {
-            return;
-        }
-
-        _slideLastTop = snapped;
-        Top = snapped;
-    }
-
-    private void StopSlideAnimation()
-    {
-        var tick = _slideTick;
-        if (tick is not null)
-        {
-            CompositionTarget.Rendering -= tick;
-            _slideTick = null;
-        }
-
-        _slideClock = null;
-
-        if (_slideCacheActive)
-        {
-            _slideCacheActive = false;
-            PanelRoot.CacheMode = _slideCache;
-            _slideCache = null;
-        }
-
-        if (_slidePerfPending)
-        {
-            _slidePerfPending = false;
-            WritePresentPerf(_slideStopReason, _slideFrames, _slideMaxGapMs, SlideDurationMs);
-        }
-    }
-
     /// <summary>
     /// 弹出分段耗时落 health 日志（#414）：show=建/显示 HWND，layout=同步测量，
-    /// place=算坐标，slide=滑入帧数/最大帧间隔。用户复现几次后直接读日志定位，不凭感觉调动画。
+    /// place=算坐标，slide=滑入动画时长。用户复现几次后直接读日志定位，不凭感觉调动画。
     /// </summary>
-    private void WritePresentPerf(string slideReason, int frames, double maxGapMs, double slideBudgetMs)
+    private void WritePresentPerf(string slideReason, double slideMs)
     {
         try
         {
-            var slow = _perfShowMs > 120 || _perfLayoutMs > 120 || maxGapMs > 45;
+            var slow = _perfShowMs > 120 || _perfLayoutMs > 120;
             var text =
                 $"{(_perfFirstShow ? "首次" : "再次")} h={_perfHeight:0} " +
                 $"show={_perfShowMs:0}ms layout={_perfLayoutMs:0}ms place={_perfPlaceMs:0}ms " +
-                $"slide={slideReason} {frames}f maxgap={maxGapMs:0}ms/{slideBudgetMs:0}ms";
+                $"slide={slideReason} {slideMs:0}ms";
             if (slow)
             {
                 HealthLog.Warn("panel-slow", text);
@@ -536,7 +563,11 @@ public partial class QuickPanelWindow : Window
 
         try
         {
-            StopSlideAnimation();
+            if (IsVisible && !IsHiding)
+            {
+                StopAnimationKeepCurrent();
+                Opacity = 1;
+            }
             DragMove();
             RememberPosition();
         }
@@ -548,11 +579,13 @@ public partial class QuickPanelWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        ResetAutoCloseTimer();
         if (e.Key != Key.Escape)
         {
             return;
         }
 
+        _autoPopup = false;
         HidePanel();
         e.Handled = true;
     }
@@ -942,10 +975,102 @@ public partial class QuickPanelWindow : Window
     // ------------------------------------------------------------------ //
     private void OnEarbudsClicked(object sender, RoutedEventArgs e) => ShowEarbudsPage();
 
+    public void PresentEarbudsCompact()
+    {
+        _autoPopup = true;
+        _compactEarbudsMode = true;
+        ApplyCompactEarbudsMode(true);
+        StopAutoCloseTimer();
+        Present();
+        StartAutoCloseTimer();
+    }
+
+    /// <summary>
+    /// 连接耳机后弹出的精简卡：只留 EarbudsPanel 的折叠态（顶部耳机信息 + 电量三卡 + 降噪三选一），
+    /// 隐藏快捷面板自己的设备头/状态卡/宫格/返回行；仍然复用同一个快捷面板窗口和滑入动画。
+    /// </summary>
+    private void ApplyCompactEarbudsMode(bool compact)
+    {
+        if (compact)
+        {
+            DragHandle.Visibility = Visibility.Collapsed;
+            StatusCard.Visibility = Visibility.Collapsed;
+            AppCastCard.Visibility = Visibility.Collapsed;
+            NoticeHistoryPanel.Visibility = Visibility.Collapsed;
+            FooterHint.Visibility = Visibility.Collapsed;
+            EarbudsBackRow.Visibility = Visibility.Collapsed;
+            QuickActionsHost.Margin = new Thickness(0);
+            HomePage.Visibility = Visibility.Visible;
+            QuickTileGrid.Visibility = Visibility.Collapsed;
+            EarbudsPage.Visibility = Visibility.Visible;
+            EarbudsPanelHost.SetCompact(true);
+            return;
+        }
+
+        DragHandle.Visibility = Visibility.Visible;
+        StatusCard.Visibility = Visibility.Visible;
+        AppCastCard.Visibility = Visibility.Visible;
+        NoticeHistoryPanel.Visibility = Visibility.Collapsed;
+        FooterHint.Visibility = Visibility.Visible;
+        EarbudsBackRow.Visibility = Visibility.Visible;
+        QuickActionsHost.Margin = new Thickness(0, 10, 0, 0);
+        QuickTileGrid.Visibility = Visibility.Visible;
+        EarbudsPage.Visibility = Visibility.Collapsed;
+        EarbudsPanelHost.SetCompact(false);
+    }
+
+    private void StartAutoCloseTimer()
+    {
+        _autoCloseTimer ??= new DispatcherTimer();
+        _autoCloseTimer.Stop();
+        _autoCloseTimer.Interval = TimeSpan.FromMilliseconds(AutoPopupDurationMs);
+        _autoCloseTimer.Tick -= OnAutoCloseTick;
+        _autoCloseTimer.Tick += OnAutoCloseTick;
+        _autoCloseTimer.Start();
+    }
+
+    private void ResetAutoCloseTimer()
+    {
+        if (_autoPopup && IsVisible && _autoCloseTimer is { IsEnabled: true })
+        {
+            _autoCloseTimer.Stop();
+            _autoCloseTimer.Start();
+        }
+    }
+
+    private void StopAutoCloseTimer() => _autoCloseTimer?.Stop();
+
+    private void OnAutoCloseTick(object? sender, EventArgs e)
+    {
+        _autoCloseTimer?.Stop();
+        if (!_autoPopup || !IsVisible)
+        {
+            return;
+        }
+
+        _autoPopup = false;
+        HidePanel();
+    }
+
+    private void OnEarbudsHeaderDragRequested(object? sender, MouseButtonEventArgs e)
+    {
+        if (IsVisible)
+        {
+            OnHeaderMouseDown(sender, e);
+        }
+    }
+
     /// <summary>外部（设置里的自动扫描命中耳机）直接展开宫格里的耳机内容。</summary>
     public void ShowEarbudsPage()
     {
         // 耳机在宫格原位展开：收掉应用投屏卡和通知区，设备头/状态卡保持不动。
+        if (_compactEarbudsMode)
+        {
+            _compactEarbudsMode = false;
+            _autoPopup = false;
+            StopAutoCloseTimer();
+            ApplyCompactEarbudsMode(false);
+        }
         SetAppPanelOpen(false);
         SetNoticeHistoryOpen(false);
 
@@ -977,13 +1102,17 @@ public partial class QuickPanelWindow : Window
     /// <summary>展开应用/通知后，窗口跟着内容长高，并保持底边贴住原来的位置。</summary>
     private void FitWindowToContent()
     {
-        if (!IsVisible)
+        if (!IsVisible || _phase == PanelPhase.Hiding)
         {
             return;
         }
 
-        // 展开/收起内容时如果还在滑入，先停掉旧动画，避免两个 Top 目标互相打架。
-        StopSlideAnimation();
+        // 展开/收起内容时如果还在滑入，先把动画落到新高度对应的位置，避免两个 Top 目标互相打架。
+        if (_phase == PanelPhase.Showing)
+        {
+            StopAnimationKeepCurrent();
+            Opacity = 1;
+        }
         RefreshPanelHeight();
         PlaceBottomRight();
 

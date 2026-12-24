@@ -53,8 +53,9 @@
         <!-- 已连接：完整控制 -->
         <StackPanel x:Name="ContentSection" Visibility="Collapsed">
 
-            <!-- 顶部：耳机图 + 名称 + 状态 + 折叠 + 设置 -->
-            <Grid Margin="0,0,0,10">
+            <!-- 顶部：耳机图 + 名称 + 状态 + 折叠 + 设置（整条可拖动快捷面板） -->
+            <Grid x:Name="HeaderBar" Background="Transparent" Margin="0,0,0,10"
+                  MouseLeftButtonDown="OnHeaderMouseDown">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -71,6 +72,8 @@
                     <TextBlock x:Name="DeviceNameText" Text="耳机" FontSize="15" FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock x:Name="WearText" Style="{StaticResource Caption}"
+                               Visibility="Collapsed" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
                     <TextBlock x:Name="StatusText" Text="已连接" Style="{StaticResource Caption}"
                                TextTrimming="CharacterEllipsis" />
                 </StackPanel>
@@ -103,51 +106,68 @@
                         <TextBlock Text="左耳" Style="{StaticResource TinyText}" HorizontalAlignment="Center" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
                             <TextBlock x:Name="LeftPercentText" Text="—" Style="{StaticResource EmphasisText}" />
-                            <TextBlock x:Name="LeftBolt" Text="&#xE945;" FontFamily="{StaticResource IconFontFamily}"
-                                       FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center"
-                                       Foreground="{DynamicResource SuccessBrush}" Visibility="Collapsed" />
+                            <Border x:Name="LeftChargingBadge" Visibility="Collapsed" Width="16" Height="16"
+                                    Background="{DynamicResource SuccessSoftBrush}" CornerRadius="8"
+                                    Margin="4,0,0,0" VerticalAlignment="Center">
+                                <Path Data="M 7,0 L 0.8,6.2 H 4.1 L 2.6,11 L 9.2,4.6 H 5.7 Z"
+                                      Fill="{DynamicResource SuccessBrush}" Stretch="Uniform"
+                                      Width="8" Height="9" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
                         </StackPanel>
                         <ear:BatteryIcon x:Name="LeftBattery" Width="36" Height="13" Margin="0,4,0,0"
                                          StrokeBrush="{DynamicResource TextTertiaryBrush}"
                                          FillBrush="{DynamicResource AccentBrush}"
-                                         LowBrush="{DynamicResource DangerBrush}" />
+                                         LowBrush="{DynamicResource DangerBrush}"
+                                         ChargingBrush="{DynamicResource SuccessBrush}" />
                     </StackPanel>
 
                     <StackPanel x:Name="RightPill" Grid.Column="1" HorizontalAlignment="Center">
                         <TextBlock Text="右耳" Style="{StaticResource TinyText}" HorizontalAlignment="Center" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
                             <TextBlock x:Name="RightPercentText" Text="—" Style="{StaticResource EmphasisText}" />
-                            <TextBlock x:Name="RightBolt" Text="&#xE945;" FontFamily="{StaticResource IconFontFamily}"
-                                       FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center"
-                                       Foreground="{DynamicResource SuccessBrush}" Visibility="Collapsed" />
+                            <Border x:Name="RightChargingBadge" Visibility="Collapsed" Width="16" Height="16"
+                                    Background="{DynamicResource SuccessSoftBrush}" CornerRadius="8"
+                                    Margin="4,0,0,0" VerticalAlignment="Center">
+                                <Path Data="M 7,0 L 0.8,6.2 H 4.1 L 2.6,11 L 9.2,4.6 H 5.7 Z"
+                                      Fill="{DynamicResource SuccessBrush}" Stretch="Uniform"
+                                      Width="8" Height="9" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
                         </StackPanel>
                         <ear:BatteryIcon x:Name="RightBattery" Width="36" Height="13" Margin="0,4,0,0"
                                          StrokeBrush="{DynamicResource TextTertiaryBrush}"
                                          FillBrush="{DynamicResource AccentBrush}"
-                                         LowBrush="{DynamicResource DangerBrush}" />
+                                         LowBrush="{DynamicResource DangerBrush}"
+                                         ChargingBrush="{DynamicResource SuccessBrush}" />
                     </StackPanel>
 
                     <StackPanel x:Name="CasePill" Grid.Column="2" HorizontalAlignment="Center">
                         <TextBlock Text="充电盒" Style="{StaticResource TinyText}" HorizontalAlignment="Center" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
                             <TextBlock x:Name="CasePercentText" Text="—" Style="{StaticResource EmphasisText}" />
-                            <TextBlock x:Name="CaseBolt" Text="&#xE945;" FontFamily="{StaticResource IconFontFamily}"
-                                       FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center"
-                                       Foreground="{DynamicResource SuccessBrush}" Visibility="Collapsed" />
+                            <Border x:Name="CaseChargingBadge" Visibility="Collapsed" Width="16" Height="16"
+                                    Background="{DynamicResource SuccessSoftBrush}" CornerRadius="8"
+                                    Margin="4,0,0,0" VerticalAlignment="Center">
+                                <Path Data="M 7,0 L 0.8,6.2 H 4.1 L 2.6,11 L 9.2,4.6 H 5.7 Z"
+                                      Fill="{DynamicResource SuccessBrush}" Stretch="Uniform"
+                                      Width="8" Height="9" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
                         </StackPanel>
                         <ear:BatteryIcon x:Name="CaseBattery" Width="36" Height="13" Margin="0,4,0,0"
                                          StrokeBrush="{DynamicResource TextTertiaryBrush}"
                                          FillBrush="{DynamicResource AccentBrush}"
-                                         LowBrush="{DynamicResource DangerBrush}" />
+                                         LowBrush="{DynamicResource DangerBrush}"
+                                         ChargingBrush="{DynamicResource SuccessBrush}" />
                         <TextBlock x:Name="CaseCaption" Style="{StaticResource TinyText}"
                                    HorizontalAlignment="Center" Margin="0,3,0,0" Visibility="Collapsed" />
                     </StackPanel>
                 </Grid>
             </Border>
 
-            <!-- 折叠态：只留一排紧凑降噪，和原版浮窗一致 -->
+            <!-- 折叠态：和展开态一样带「出声模式」标题，只留一排紧凑降噪 -->
+            <TextBlock x:Name="CompactNoiseTitle" Text="模式" Style="{StaticResource CardTitle}"
+                       Margin="2,0,0,6" Visibility="Collapsed" />
             <Border x:Name="CompactNoiseBar" Style="{StaticResource SegmentBar}" Margin="0,0,0,8"
-                    Visibility="Collapsed">
+                    HorizontalAlignment="Stretch" Visibility="Collapsed">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -168,12 +188,9 @@
 
             <!-- 展开态：其余功能 -->
             <StackPanel x:Name="DetailsSection">
-                <TextBlock x:Name="WearText" Style="{StaticResource Caption}" Margin="2,0,0,8"
-                           Visibility="Collapsed" />
-
-                <!-- 出声模式 -->
+                <!-- 模式 -->
                 <StackPanel x:Name="NoiseSection" Margin="0,0,0,8">
-                    <TextBlock Text="出声模式" Style="{StaticResource CardTitle}" Margin="2,0,0,6" />
+                    <TextBlock Text="模式" Style="{StaticResource CardTitle}" Margin="2,0,0,6" />
                     <Border Style="{StaticResource SegmentBar}" HorizontalAlignment="Stretch">
                         <Grid>
                             <Grid.ColumnDefinitions>

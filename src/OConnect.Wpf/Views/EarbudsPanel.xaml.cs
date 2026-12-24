@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using OConnect.Wpf.Earbuds;
@@ -28,6 +29,9 @@ public partial class EarbudsPanel : UserControl
     private int _lastCasePercent = -2;
     private DispatcherTimer? _toastTimer;
     private string _detectHint = "";
+
+    /// <summary>耳机页顶部空白处按下时请求拖动承载窗口（快捷面板精简弹窗没有外层拖动条）。</summary>
+    public event EventHandler<MouseButtonEventArgs>? HeaderDragRequested;
 
     public EarbudsPanel()
     {
@@ -97,6 +101,34 @@ public partial class EarbudsPanel : UserControl
     }
 
     private void OnConnectedChanged(bool connected) => Refresh();
+
+    private void OnHeaderMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ButtonState != MouseButtonState.Pressed)
+        {
+            return;
+        }
+
+        HeaderDragRequested?.Invoke(this, e);
+    }
+
+    /// <summary>快捷面板的“连接后精简弹窗”把耳机面板压成折叠态（只留电量 + 降噪三选一）。</summary>
+    public void SetCompact(bool collapsed)
+    {
+        if (_collapsed == collapsed)
+        {
+            return;
+        }
+
+        _collapsed = collapsed;
+        FoldIcon.Text = _collapsed ? "\uE70D" : "\uE70E";
+        Refresh();
+        if (IsLoaded)
+        {
+            InvalidateMeasure();
+            UpdateLayout();
+        }
+    }
 
     private void OnHintChanged(string hint)
     {
@@ -190,9 +222,16 @@ public partial class EarbudsPanel : UserControl
             LeftBattery.Percent = left;
             RightBattery.Percent = right;
             CaseBattery.Percent = casePercent;
-            LeftBolt.Visibility = left >= 0 && state.LeftCharging ? Visibility.Visible : Visibility.Collapsed;
-            RightBolt.Visibility = right >= 0 && state.RightCharging ? Visibility.Visible : Visibility.Collapsed;
-            CaseBolt.Visibility = casePercent >= 0 && state.CaseCharging ? Visibility.Visible : Visibility.Collapsed;
+
+            var leftCharging = left >= 0 && state.LeftCharging;
+            var rightCharging = right >= 0 && state.RightCharging;
+            var caseCharging = casePercent >= 0 && state.CaseCharging;
+            LeftBattery.IsCharging = leftCharging;
+            RightBattery.IsCharging = rightCharging;
+            CaseBattery.IsCharging = caseCharging;
+            LeftChargingBadge.Visibility = leftCharging ? Visibility.Visible : Visibility.Collapsed;
+            RightChargingBadge.Visibility = rightCharging ? Visibility.Visible : Visibility.Collapsed;
+            CaseChargingBadge.Visibility = caseCharging ? Visibility.Visible : Visibility.Collapsed;
 
             if (casePercent >= 0 && casePercent != _lastCasePercent)
             {
@@ -208,7 +247,9 @@ public partial class EarbudsPanel : UserControl
             // 出声模式：折叠态只留一排紧凑按钮，其余功能整块收起（对齐原版浮窗）
             var noiseVisible = features.Visible(Feature.Noise);
             DetailsSection.Visibility = _collapsed ? Visibility.Collapsed : Visibility.Visible;
-            CompactNoiseBar.Visibility = noiseVisible && _collapsed ? Visibility.Visible : Visibility.Collapsed;
+            var showCompactNoise = noiseVisible && _collapsed;
+            CompactNoiseTitle.Visibility = showCompactNoise ? Visibility.Visible : Visibility.Collapsed;
+            CompactNoiseBar.Visibility = showCompactNoise ? Visibility.Visible : Visibility.Collapsed;
             NoiseSection.Visibility = noiseVisible && !_collapsed ? Visibility.Visible : Visibility.Collapsed;
             NoiseAnc.IsChecked = state.NoiseMode == 0;
             NoiseOff.IsChecked = state.NoiseMode == 1;
@@ -538,17 +579,31 @@ public partial class EarbudsPanel : UserControl
 
         var autoDetect = new MenuItem
         {
-            Header = "自动扫描耳机（连接后弹窗）",
+            Header = "自动扫描已连接的耳机",
             IsCheckable = true,
-            IsChecked = settings.GetBool("auto_scan_popup", false),
+            IsChecked = _host.AutoDetectEnabled,
             StaysOpenOnClick = true
         };
         autoDetect.Click += (_, _) =>
         {
             _host.SetAutoDetect(autoDetect.IsChecked);
-            ShowToast(autoDetect.IsChecked ? "已开启自动扫描，连接后会弹窗" : "已关闭自动扫描");
+            ShowToast(autoDetect.IsChecked ? "已开启：发现耳机连接后自动接管" : "已关闭自动扫描");
         };
         menu.Items.Add(autoDetect);
+
+        var connectPopup = new MenuItem
+        {
+            Header = "连接耳机后弹出精简面板",
+            IsCheckable = true,
+            IsChecked = _host.ConnectPopupEnabled,
+            StaysOpenOnClick = true
+        };
+        connectPopup.Click += (_, _) =>
+        {
+            _host.ConnectPopupEnabled = connectPopup.IsChecked;
+            ShowToast(connectPopup.IsChecked ? "已开启：连接耳机后弹出快捷面板" : "已关闭连接后弹窗");
+        };
+        menu.Items.Add(connectPopup);
 
         var dark = new MenuItem
         {

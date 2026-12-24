@@ -227,6 +227,10 @@ public partial class App : Application
         // 在 Win11 上会出现“调用成功但屏幕空白”，主线通知不能依赖这种不稳的通道。
         _host.BalloonPresenter = (title, body, _) => _tray?.ShowBalloon(title, body, 5000);
 
+        // 真正的 Windows Toast 通道：注册成功就替代托盘气泡（Win11 也能进通知中心）；
+        // 注册失败则保留上面的托盘气泡 / 自绘浮层兜底。
+        WindowsToastNotice.Register(line => _host.Log.Info("Notice", line));
+
         // 监听类服务等首帧出来再起，避免启动卡一下。
         // 单个监听起不来（端口被占、权限不足）只影响对应功能，不能让整个程序起不来。
         try

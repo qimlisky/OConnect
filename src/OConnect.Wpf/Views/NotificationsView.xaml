@@ -11,6 +11,39 @@
 
     <UserControl.Resources>
         <views:NotificationIconConverter x:Key="BytesToIcon" />
+
+        <!-- 顶部「选择通知应用」入口：整张卡片可点，点开下方过滤设置。 -->
+        <Style x:Key="NoticeEntryButton" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="16" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource AppFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlPressedBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
     <!--
@@ -33,34 +66,92 @@
         </StackPanel>
 
         <StackPanel Grid.Row="1" Margin="0,0,0,12">
-        <Border Style="{StaticResource Card}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+            <!-- 当前页顶部入口：点进去就是按应用过滤通知的设置项。 -->
+            <Button x:Name="AppFilterEntry"
+                    Style="{StaticResource NoticeEntryButton}"
+                    HorizontalContentAlignment="Stretch"
+                    Click="OnToggleAppFilterPanel">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                        <TextBlock Text="选择通知应用" FontWeight="SemiBold" FontSize="14" />
+                        <TextBlock x:Name="AppFilterEntrySubtitle" Style="{StaticResource Caption}"
+                                   Text="按应用过滤通知，常见聊天软件置顶显示" Margin="0,2,0,0"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <TextBlock x:Name="AppFilterEntrySummary" Grid.Column="1"
+                               Style="{StaticResource Caption}" VerticalAlignment="Center"
+                               Margin="0,0,10,0" />
+                    <TextBlock x:Name="AppFilterChevron" Grid.Column="2" Text="&#xE76C;"
+                               FontFamily="{StaticResource IconFontFamily}" FontSize="11"
+                               VerticalAlignment="Center" />
+                </Grid>
+            </Button>
 
-                <TextBlock Grid.Column="0" Text="{Binding CountText}" FontWeight="SemiBold"
-                           VerticalAlignment="Center" />
+            <!-- 过滤设置项：展开在入口正下方，避免应用多时把通知列表挤没。 -->
+            <Border x:Name="AppFilterPanel" Style="{StaticResource Card}"
+                    Margin="0,10,0,0" Visibility="Collapsed">
+                <StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="按应用过滤通知（黑名单 / 白名单）"
+                                   Style="{StaticResource SectionTitle}" VerticalAlignment="Center" />
+                        <Button x:Name="RefreshAppsButton" Grid.Column="1" Content="刷新应用列表"
+                                Style="{StaticResource GhostButton}" Click="OnRefreshPhoneApps" />
+                    </Grid>
 
-                <StackPanel Grid.Column="1" Orientation="Horizontal">
-                    <Button Content="测试通知" Style="{StaticResource GhostButton}"
-                            Command="{Binding TestCommand}" Margin="0,0,8,0" />
-                    <Button Content="清空" Style="{StaticResource GhostButton}"
-                            Command="{Binding ClearCommand}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                        <RadioButton x:Name="BlacklistRadio" Content="黑名单：选中的应用不通知"
+                                     GroupName="NoticeFilterMode" Tag="Blacklist"
+                                     Click="OnNoticeFilterModeChanged" Margin="0,0,18,0" />
+                        <RadioButton x:Name="WhitelistRadio" Content="白名单：只通知选中的应用"
+                                     GroupName="NoticeFilterMode" Tag="Whitelist"
+                                     Click="OnNoticeFilterModeChanged" />
+                    </StackPanel>
+                    <TextBlock x:Name="FilterModeHint" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                               Margin="0,0,0,6" />
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6"
+                               Text="「不通知」= 不进通知列表、不弹提示、不响提示音；「静音」= 仍进列表，只是不弹不响。列表来自手机应用列表，见过的应用和已选应用也会保留在这里。" />
+                    <TextBlock x:Name="AppListStatusText" Style="{StaticResource Caption}"
+                               TextWrapping="Wrap" Margin="0,0,0,6"
+                               Text="连接手机后会自动获取手机应用列表；也可以点「刷新应用列表」。" />
+
+                    <ScrollViewer MaxHeight="320"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="AppFilterList" />
+                    </ScrollViewer>
+                    <TextBlock x:Name="NoAppsHint" Style="{StaticResource Caption}"
+                               Text="还没有应用：连接手机后点「刷新应用列表」，或先收到一条通知。"
+                               Visibility="Collapsed" />
                 </StackPanel>
-            </Grid>
-        </Border>
+            </Border>
 
-        <Expander Header="按应用过滤通知" Margin="0,10,0,0" IsExpanded="False">
-            <StackPanel Margin="0,8,0,0">
-                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6"
-                           Text="勾上就是静音：该应用的新通知仍然进列表，但不再弹浮层/气泡、不响提示音。见过的应用会自动出现在这里。" />
-                <StackPanel x:Name="AppFilterList" />
-                <TextBlock x:Name="NoAppsHint" Style="{StaticResource Caption}" Text="还没见过任何应用的通知。"
-                           Visibility="Collapsed" />
-            </StackPanel>
-        </Expander>
+            <Border Style="{StaticResource Card}" Margin="0,10,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" Text="{Binding CountText}" FontWeight="SemiBold"
+                               VerticalAlignment="Center" />
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button Content="测试通知" Style="{StaticResource GhostButton}"
+                                Command="{Binding TestCommand}" Margin="0,0,8,0" />
+                        <Button Content="清空" Style="{StaticResource GhostButton}"
+                                Command="{Binding ClearCommand}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
         </StackPanel>
 
         <Border Grid.Row="2" Style="{StaticResource Card}">

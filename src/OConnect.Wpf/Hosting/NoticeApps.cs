@@ -17,6 +17,51 @@ namespace OConnect.Wpf.Hosting;
 /// </summary>
 public static class NoticeApps
 {
+    /// <summary>
+    /// 通知页「选择通知应用」置顶顺序：常见聊天软件（含短信）固定排在前面。
+    /// 不在表里的应用统一返回 <see cref="int.MaxValue"/>，后面按显示名排序。
+    /// </summary>
+    private static readonly string[] CommonChatPackages =
+    {
+        "com.tencent.mm",             // 微信
+        "com.tencent.mobileqq",       // QQ
+        "com.tencent.wework",         // 企业微信
+        "com.alibaba.android.rimet",  // 钉钉
+        "com.ss.android.lark",        // 飞书
+        "com.android.mms",            // 短信
+        "com.oplus.mms",              // OPPO 短信
+        "com.whatsapp",               // WhatsApp
+        "org.telegram.messenger",     // Telegram
+        "com.discord",                // Discord
+    };
+
+    /// <summary>常见聊天软件在列表里的置顶名次；不认识返回 <see cref="int.MaxValue"/>。</summary>
+    public static int ChatRank(string? key)
+    {
+        var package = PackageOf(key);
+        if (package.Length == 0)
+        {
+            return int.MaxValue;
+        }
+
+        for (var i = 0; i < CommonChatPackages.Length; i++)
+        {
+            if (string.Equals(CommonChatPackages[i], package, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return int.MaxValue;
+    }
+
+    private static string PackageOf(string? key)
+    {
+        var value = key?.Trim() ?? string.Empty;
+        var slash = value.IndexOf('/');
+        return slash > 0 ? value[..slash] : value;
+    }
+
     /// <summary>兜底名字：既没有应用名也翻不出包名时用它。</summary>
     public const string Fallback = "手机通知";
 
@@ -26,6 +71,11 @@ public static class NoticeApps
         ["com.tencent.mm"] = "微信",
         ["com.tencent.mobileqq"] = "QQ",
         ["com.tencent.wework"] = "企业微信",
+        ["com.alibaba.android.rimet"] = "钉钉",
+        ["com.ss.android.lark"] = "飞书",
+        ["com.whatsapp"] = "WhatsApp",
+        ["org.telegram.messenger"] = "Telegram",
+        ["com.discord"] = "Discord",
         ["com.tencent.androidqqmail"] = "QQ邮箱",
         ["com.eg.android.AlipayGphone"] = "支付宝",
         ["com.taobao.taobao"] = "淘宝",

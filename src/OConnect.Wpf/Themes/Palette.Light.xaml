@@ -8,7 +8,7 @@
         墨色 #1B1B1B，文字层级不用灰阶硬编码，而是「墨色 + 透明度」——
         次要 78%、三级 63%、线 10%、交互底色 4.5%、信号淡底 12%。
         这样换底色时层级关系不会崩，也不会出现发紫发蓝的灰。
-        信号色用 Tailwind orange-700 #C2410C（Arke 已从偏褐的 #B9491F 换到它）。
+        信号色默认蓝 #2E7CF6（强调色控件可切换其它预设色）。
     -->
 
     <!-- 表面 -->
@@ -30,12 +30,12 @@
     <SolidColorBrush x:Key="TextTertiaryBrush"   Color="#A11B1B1B" />
     <SolidColorBrush x:Key="TextOnAccentBrush"   Color="#FFFFFFFF" />
 
-    <!-- 强调色（signal） -->
-    <SolidColorBrush x:Key="AccentBrush"         Color="#FFC2410C" />
-    <SolidColorBrush x:Key="AccentHoverBrush"    Color="#FFD4541A" />
-    <SolidColorBrush x:Key="AccentPressedBrush"  Color="#FFA5370A" />
-    <SolidColorBrush x:Key="AccentSoftBrush"     Color="#1FC2410C" />
-    <SolidColorBrush x:Key="AccentSoftHoverBrush" Color="#33C2410C" />
+    <!-- 强调色（signal）：默认蓝 -->
+    <SolidColorBrush x:Key="AccentBrush"         Color="#FF2E7CF6" />
+    <SolidColorBrush x:Key="AccentHoverBrush"    Color="#FF4B8EF7" />
+    <SolidColorBrush x:Key="AccentPressedBrush"  Color="#FF286BD4" />
+    <SolidColorBrush x:Key="AccentSoftBrush"     Color="#1F2E7CF6" />
+    <SolidColorBrush x:Key="AccentSoftHoverBrush" Color="#332E7CF6" />
 
     <!-- 交互层 -->
     <SolidColorBrush x:Key="NavHoverBrush"       Color="#0B1B1B1B" />

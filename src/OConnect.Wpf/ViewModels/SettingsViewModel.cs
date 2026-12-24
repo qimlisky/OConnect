@@ -366,7 +366,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     public string NoticeModeText => S.NoticeToastOverlay
         ? "应用内浮层由程序自己绘制，带手机应用图标；锁屏和专注助手看不到。"
-        : "系统通知会进 Windows 通知中心、跟随系统勿扰；Win11 上系统气泡通道不可见时会自动改用自绘浮层。";
+        : "系统通知会走 Windows Toast，进入通知中心并跟随系统勿扰；通知通道不可用时会自动退回自绘浮层。";
 
     /// <summary>自绘通知内容高度自适应（Beta，默认关闭，需手动开启）。</summary>
     public bool NoticeToastAutoHeightBeta
@@ -648,8 +648,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 自动扫描耳机：每 3 秒看一次 Windows 蓝牙里已连接的受支持耳机，
-    /// 发现后自动接管并弹出快捷面板的耳机页。默认关闭。
+    /// 自动扫描已连接的耳机：每 3 秒看一次 Windows 蓝牙里已连接的受支持耳机，
+    /// 发现后自动接管；连接后是否弹精简耳机卡由快捷面板耳机页的齿轮菜单控制。默认开启。
     /// </summary>
     public bool AutoScanEarbuds
     {

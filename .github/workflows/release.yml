@@ -141,4 +141,6 @@ jobs:
         run: |
           $ver = '${{ steps.ver.outputs.version }}'
           $tag = '${{ steps.ver.outputs.tag }}'
-          gh release create $tag "dist\OConnect-v$ver-win-x64.zip" --title "OConnect $tag" --generate-notes
+          $notes = 'docs/更新日志.md'
+          if (-not (Test-Path $notes)) { throw "缺少发布说明文件：$notes" }
+          gh release create $tag "dist\OConnect-v$ver-win-x64.zip" --title "OConnect $tag" --notes-file $notes

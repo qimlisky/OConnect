@@ -23,6 +23,25 @@
     <AssemblyTitle>OConnect</AssemblyTitle>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <WindowsSdkNetRefDir Condition="'$(WindowsSdkNetRefDir)' == '' and Exists('$(NuGetPackageRoot)microsoft.windows.sdk.net.ref\10.0.19041.87\lib\net9.0\Microsoft.Windows.SDK.NET.dll')">$(NuGetPackageRoot)microsoft.windows.sdk.net.ref\10.0.19041.87\lib\net9.0\</WindowsSdkNetRefDir>
+    <WindowsSdkNetRefDir Condition="'$(WindowsSdkNetRefDir)' == ''">$(USERPROFILE)\.nuget\packages\microsoft.windows.sdk.net.ref\10.0.19041.87\lib\net9.0\</WindowsSdkNetRefDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Windows 通知（Toast）：只用系统自带的 WinRT 投影发真正的 ToastNotification，
+         不再走 Win11 上不可靠的 Shell_NotifyIcon 托盘气泡。投影包沿用 WinUI 版已安装的
+         Microsoft.Windows.SDK.NET.Ref，不改 WPF 的 TFM（避免输出目录从 net10.0-windows 变走丢数据）。 -->
+    <Reference Include="Microsoft.Windows.SDK.NET">
+      <HintPath>$(WindowsSdkNetRefDir)Microsoft.Windows.SDK.NET.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="WinRT.Runtime">
+      <HintPath>$(WindowsSdkNetRefDir)WinRT.Runtime.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
   <ItemGroup>
     <!-- WinForms 只为托盘引入；不要让它把 System.Windows.Forms / System.Drawing
          塞进全局 using，否则 WPF 页面里的 Button/Application/Color 全会二义。 -->

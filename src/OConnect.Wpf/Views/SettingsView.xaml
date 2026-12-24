@@ -150,10 +150,10 @@
 
                         <CheckBox Content="启动后自动搜索设备" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding AutoStartDiscovery, Mode=TwoWay}" />
-                        <CheckBox Content="自动扫描耳机，连接后弹窗" Style="{StaticResource Toggle}"
+                        <CheckBox Content="自动扫描已连接的耳机" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding AutoScanEarbuds, Mode=TwoWay}" Margin="0,8,0,4" />
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                   Text="默认关闭。开启后每 3 秒检查一次 Windows 蓝牙里已连接的受支持耳机，发现耳机连上就自动弹出快捷面板的耳机页；关闭时不扫描、不弹窗。" />
+                                   Text="默认开启。每 3 秒检查一次 Windows 蓝牙里已连接的受支持耳机，发现后自动接管；连接后是否弹出快捷面板的精简耳机卡，在快捷面板耳机页的齿轮菜单里控制（默认开启）。" />
 
                         <CheckBox Content="启动投屏前先确认一次（本机）" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding RequireCastApproval, Mode=TwoWay}" Margin="0,0,0,6" />
@@ -291,7 +291,9 @@
                                   Margin="0,0,0,10" />
 
                         <CheckBox Content="弹出提示（关掉仍会进通知列表）" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding ShowNotificationToast, Mode=TwoWay}" Margin="0,0,0,12" />
+                                  IsChecked="{Binding ShowNotificationToast, Mode=TwoWay}" Margin="0,0,0,4" />
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,12"
+                                   Text="按应用筛选（黑名单 / 白名单）：到「通知」页顶部的「选择通知应用」里设置。" />
 
                         <!-- 通知样式 -->
                         <Grid Margin="0,0,0,4">
