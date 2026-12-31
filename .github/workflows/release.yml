@@ -173,6 +173,9 @@ jobs:
             } else {
               Write-Host "上一版本 $prevTag 没有 manifest-v$prev.json，本次只发布完整包，不生成增量包。"
             }
+            # gh 找不到资产会返回 1；这里已经按“没有上一版清单”正常降级，
+            # 必须清零退出码，否则 GitHub Actions 的 pwsh 步骤会误判为失败。
+            $LASTEXITCODE = 0
           }
 
           if ($hasPatch) {
