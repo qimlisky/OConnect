@@ -12,7 +12,7 @@
 
 ---
 
-> 本项目与 OPPO、一加、realme、欢太**没有任何隶属或授权关系**；OConnect 是本项目自己的名字。
+> 本项目与 OPPO、一加、realme、欢太**没有任何隶属或授权关系**；OHelper 是本项目自己的名字。
 > 本项目不包含任何云端功能，全部走局域网直连。  
 > 如有侵权请及时联系
 **本项目仅供学习参考**
@@ -54,10 +54,10 @@ arm64版本还没优化，等有人提了再说吧
 
 ## 从源码编译
 
-需要 **.NET 10 SDK**。用 Visual Studio 2022 17.14+ 打开 `OConnect.Wpf.sln` 等待vs处理完直接编译即可  
+需要 **.NET 10 SDK**。用 Visual Studio 2022 17.14+ 打开 `OHelper.Wpf.sln` 等待vs处理完直接编译即可  
 或  
 ```powershell
-dotnet build .\OConnect.Wpf.sln -c Debug
+dotnet build .\OHelper.Wpf.sln -c Debug
 ```
 
 **原生依赖要先就位**（不进版本库，见 `.gitignore`）：
@@ -71,7 +71,7 @@ dotnet build .\OConnect.Wpf.sln -c Debug
 Release 发布（框架依赖，目标机需装 .NET 10 运行时）：
 
 ```powershell
-dotnet publish .\src\OConnect.Wpf\OConnect.Wpf.csproj -c Release -r win-x64 --self-contained false
+dotnet publish .\src\OHelper.Wpf\OHelper.Wpf.csproj -c Release -r win-x64 --self-contained false
 ```
 
 ---
@@ -79,7 +79,7 @@ dotnet publish .\src\OConnect.Wpf\OConnect.Wpf.csproj -c Release -r win-x64 --se
 ## 目录
 
 ```
-src/OConnect.Wpf/
+src/OHelper.Wpf/
   Shell/        主窗口：自绘标题栏 + 左侧导航 + 内容区
   Views/        八个分区页面 + 快捷面板 + 耳机面板 + 各种浮窗（预览 / 拖拽 / 确认）
   ViewModels/   页面视图模型
@@ -88,7 +88,7 @@ src/OConnect.Wpf/
   Hosting/      Core 服务装配、命令与值转换、托盘
   Interop/      DWM 圆角、深色标题栏
   Assets/       图标与耳机产品图
-src/OConnect.Core/   逻辑层（Net / Transfer / Cast / Devices / Discovery / Media …）
+src/OHelper.Core/   逻辑层（Net / Transfer / Cast / Devices / Discovery / Media …）
 third_party/         FFmpeg 与 libheif 原生 dll（不进库，见其 README）
 docs/                开发约定、排障手册、文件页说明、已知限制、托盘图标说明
 ```
@@ -96,7 +96,7 @@ docs/                开发约定、排障手册、文件页说明、已知限�
 ## 数据与日志
 
 默认数据都放在程序目录下的 `data\`（便携）；想放到用户目录，可在「设置 → 数据位置」切到 AppData，下次启动生效并迁移配置
-（落到 `%LOCALAPPDATA%\OConnect`）。旧版耳机配置 `%APPDATA%\VivoPodsCC\config.ini`
+（落到 `%LOCALAPPDATA%\OHelper`）。旧版耳机配置 `%APPDATA%\VivoPodsCC\config.ini`
 会在首次启动时自动复制一份过来。
 
 **排障看这里**：[`docs/排障手册.md`](docs/排障手册.md) —— 日志在哪、哪些日志会落盘、
@@ -122,9 +122,9 @@ docs/                开发约定、排障手册、文件页说明、已知限�
 **Copyright © 2026 qimlisky.** 本项目以 **GNU Affero General Public License v3.0（AGPL-3.0）** 发布，
 全文见 [`LICENSE`](LICENSE)，第三方组件与来源声明见 [`NOTICE`](NOTICE)。
 
-- 界面图标（`src/OConnect.Wpf/Themes/ArkeIcons.xaml`）来自 [**Arke**](https://github.com/Koimsurai/Arke)（Koimsurai，AGPL-3.0-only），
+- 界面图标（`src/OHelper.Wpf/Themes/ArkeIcons.xaml`）来自 [**Arke**](https://github.com/Koimsurai/Arke)（Koimsurai，AGPL-3.0-only），
   调色板与尺寸刻度参考其 `crates/ui/src/theme.rs`；
-- `src/OConnect.Wpf/Earbuds/` 的设备层移植自同作者的 [**TwsController**](https://github.com/qimlisky/TwsController)（GPL-3.0），
+- `src/OHelper.Wpf/Earbuds/` 的设备层移植自同作者的 [**TwsController**](https://github.com/qimlisky/TwsController)（GPL-3.0），
   Redmi 协议部分参考 [**MiBudsController**](https://github.com/FallenLeeee/MiBudsController)（FallenLeeee，MIT）；
 - [**libheif**](https://github.com/strukturag/libheif)（LGPL-3.0）与 [**FFmpeg**](https://ffmpeg.org) 的声明见 `third_party/` 各自目录下的 `NOTICE.md`。
 

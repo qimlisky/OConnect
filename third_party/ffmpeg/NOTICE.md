@@ -18,7 +18,7 @@ FFmpeg 8.1 共享库，只带投屏解码真正用到的那几个模块。
 
 ## 加载方式
 
-dll 由 `OConnect.Wpf.csproj` 以 Content 项、`Link="third_party\ffmpeg\bin\x64\%(Filename)%(Extension)"`
+dll 由 `OHelper.Wpf.csproj` 以 Content 项、`Link="third_party\ffmpeg\bin\x64\%(Filename)%(Extension)"`
 拷到输出目录的 `third_party\ffmpeg\bin\x64\`（**不在 exe 同级**）。
 `Hosting/CastFfmpegDecoder.cs` 用 `ffmpeg.RootPath` + `NativeLibrary.SetDllImportResolver`
 按绝对路径加载 —— 改动输出路径会直接 0x8007007E。

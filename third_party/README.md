@@ -35,12 +35,12 @@ robocopy ..\..\winui3APP\third_party\libheif .\third_party\libheif /E /NFL /NDL 
 - libheif：NuGet 包 `LibHeif.Native.Runtime 1.20.2` 里的 `runtimes/win-x64/native/libheif.dll`，
   放到 `third_party/libheif/win-x64/`。
 
-放好之后正常 `dotnet build` 即可，`OConnect.Wpf.csproj` 会把它们按 `Link` 指定的相对路径
+放好之后正常 `dotnet build` 即可，`OHelper.Wpf.csproj` 会把它们按 `Link` 指定的相对路径
 （`third_party\ffmpeg\bin\x64\`、`third_party\libheif\win-x64\`）拷到输出目录。
 
 > **路径不能改**：这些 dll 不在 exe 同级，代码是显式按相对路径加载的 ——
 > FFmpeg 由 `Hosting/CastFfmpegDecoder.cs` 设置 `ffmpeg.RootPath` + `SetDllImportResolver`，
-> libheif 由 `OConnect.Core/Media/HeifDecoder.cs` 的四条探测路径找。改成别的目录会直接
+> libheif 由 `OHelper.Core/Media/HeifDecoder.cs` 的四条探测路径找。改成别的目录会直接
 > 报 `0x8007007E`（找不到指定的模块），这和「缺 dll」看起来一模一样，别浪费时间。
 
 ## 许可与分发
@@ -60,4 +60,4 @@ robocopy ..\..\winui3APP\third_party\libheif .\third_party\libheif /E /NFL /NDL 
 1. 用 LGPL 构建替换 GPL 构建，或按 GPL-3.0 提供完整对应源码；
 2. 保留全部 `NOTICE.md` 与许可证原文，并给出源码获取地址；
 3. 本项目自身的代码是「保留所有权利」（见根目录 `README.md`「版权与许可」），
-   与 `src/OConnect.Wpf/Earbuds` 那部分 GPL-3.0 代码分别处理。
+   与 `src/OHelper.Wpf/Earbuds` 那部分 GPL-3.0 代码分别处理。

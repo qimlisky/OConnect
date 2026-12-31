@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!--
-      全仓库统一的版本号（SemVer：MAJOR.MINOR.PATCH），两个工程（OConnect.Wpf / OConnect.Core）
+      全仓库统一的版本号（SemVer：MAJOR.MINOR.PATCH），两个工程（OHelper.Wpf / OHelper.Core）
       都继承这里的值；程序集版本随之变成 X.Y.Z.0，设置页「关于」显示 X.Y.Z。
 
       .github/workflows/release.yml 会按手动选择的递增类型自动改这一行并打 vX.Y.Z 标签：

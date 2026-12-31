@@ -112,13 +112,13 @@ jobs:
       - name: 发布（Release x64，框架依赖）
         shell: pwsh
         run: |
-          dotnet publish .\src\OConnect.Wpf\OConnect.Wpf.csproj -c Release -r win-x64 --self-contained false -o dist\OConnect
+          dotnet publish .\src\OHelper.Wpf\OHelper.Wpf.csproj -c Release -r win-x64 --self-contained false -o dist\OHelper
 
       - name: 打包 zip
         shell: pwsh
         run: |
           $ver = '${{ steps.ver.outputs.version }}'
-          Compress-Archive -Path dist\OConnect -DestinationPath "dist\OConnect-v$ver-win-x64.zip" -Force
+          Compress-Archive -Path dist\OHelper -DestinationPath "dist\OHelper-v$ver-win-x64.zip" -Force
           Get-ChildItem dist | Select-Object Name, Length
 
       - name: 提交版本号、打标签并推送
@@ -143,4 +143,4 @@ jobs:
           $tag = '${{ steps.ver.outputs.tag }}'
           $notes = 'docs/更新日志.md'
           if (-not (Test-Path $notes)) { throw "缺少发布说明文件：$notes" }
-          gh release create $tag "dist\OConnect-v$ver-win-x64.zip" --title "OConnect $tag" --notes-file $notes
+          gh release create $tag "dist\OHelper-v$ver-win-x64.zip" --title "OHelper $tag" --notes-file $notes

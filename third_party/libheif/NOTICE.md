@@ -24,7 +24,7 @@ Windows 的 HEIC 支持依赖商店里的 **HEIF 图像扩展**（底层还要 *
 ## 加载方式
 
 dll 由 csproj 以 Content 项拷到输出目录的 `third_party\libheif\win-x64\`（**不在 exe 同级**），
-`OConnect.Core/Media/HeifDecoder.cs` 用 `NativeLibrary.SetDllImportResolver` 按四条固定相对路径探测
+`OHelper.Core/Media/HeifDecoder.cs` 用 `NativeLibrary.SetDllImportResolver` 按四条固定相对路径探测
 （第一条 `libheif.dll`、第二条 `third_party\libheif\win-x64\libheif.dll`）。探测失败时预览窗口会
 把 `ProbeNote` 显示在信息栏，不弹框也不崩。
 

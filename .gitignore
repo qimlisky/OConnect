@@ -490,8 +490,8 @@ $RECYCLE.BIN/
 dist/
 
 # 托盘/程序图标（原版 icon 目录，必须进版本库）
-!src/OConnect.Wpf/icon/
-!src/OConnect.Wpf/icon/*.ico
+!src/OHelper.Wpf/icon/
+!src/OHelper.Wpf/icon/*.ico
 
 # ── 原生依赖（third_party）：二进制不进版本库，说明/许可必须进 ──
 # FFmpeg 8.1 shared（avcodec + swscale / avutil / swresample，约 132 MB）：
