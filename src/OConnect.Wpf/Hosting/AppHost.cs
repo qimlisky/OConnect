@@ -1199,12 +1199,13 @@ public sealed class AppHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// 信任表判断：必须是「deviceId + 当前地址」同时命中且已信任。
-    /// 只认 deviceId 的话，知道已信任手机 deviceId 的设备换个地址就能绕过确认。
+    /// 信任表判断：以 deviceId（PDID）为主身份；只有拿不到 PDID、退化成 <c>ip:地址</c> 键时
+    /// 才按地址匹配。地址是随连接更新的属性，不再作为 PDID 信任的硬门槛，避免同网段 DHCP 换地址后
+    /// 已信任手机被自动连接闸门拦住。
     /// </summary>
     private bool IsTrustedPeer(string? deviceId, string address)
     {
-        if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(address))
+        if (string.IsNullOrWhiteSpace(deviceId) && string.IsNullOrWhiteSpace(address))
         {
             return false;
         }
@@ -1216,8 +1217,7 @@ public sealed class AppHost : IAsyncDisposable
         }
 
         var known = Trusted.Get(key);
-        return known?.IsTrusted == true
-               && PeerAddress.Same(known.Address, address);
+        return known?.IsTrusted == true;
     }
 
     /// <summary>
@@ -1828,6 +1828,15 @@ public sealed class AppHost : IAsyncDisposable
                         State = DeviceState.Online,
                         LastSeen = DateTimeOffset.Now,
                     });
+                }
+
+                // PDID 是主身份，地址是属性：同一台已信任手机连上后把信任表里的旧地址刷成新地址。
+                var pdid = ExtractPdid(Onet.PeerDeviceId)
+                           ?? ExtractPdid(DataBus.PeerDeviceId)
+                           ?? ExtractPdid(device.Id);
+                if (pdid is not null)
+                {
+                    Trusted.UpdateAddress(pdid, address);
                 }
 
                 var previous = Devices.All.FirstOrDefault(d => d.IsConnected);

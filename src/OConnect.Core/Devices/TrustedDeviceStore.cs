@@ -22,8 +22,14 @@
 // 【为什么每次变更都立刻落盘】
 //   信任决定必须跨重启存活：否则「关掉程序再开」就等于把陌生设备重新放进来一次。
 //   文件很小（一台设备一条 ~200B），不值得做防抖。
+//
+// 【落盘加密】
+//   trusted_devices.json 使用 DPAPI（CurrentUser，带附加熵）加密，文件头为
+//   OConnect.Trusted.DPAPI.v1: + base64；旧版明文 JSON 在首次加载时自动迁移重写为密文。
 // ──────────────────────────────────────────────────────────────────────────────
 
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OConnect.Core.Infrastructure;
@@ -47,6 +53,12 @@ public sealed class TrustedDeviceStore
 
     /// <summary>拿不到 deviceId 时用来当 key 的前缀。</summary>
     public const string AddressKeyPrefix = "ip:";
+
+    /// <summary>密文文件头；新版文件一律以它开头，后面跟 DPAPI 密文的 base64。</summary>
+    private const string ProtectedPrefix = "OConnect.Trusted.DPAPI.v1:";
+
+    /// <summary>DPAPI 附加熵（防止同用户下别的程序拿同一密文直接解密）。</summary>
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("OConnect.trusted-devices.v1");
 
     private readonly object _gate = new();
     private readonly LogService _log;
@@ -251,6 +263,46 @@ public sealed class TrustedDeviceStore
         return snapshot;
     }
 
+    /// <summary>
+    /// PDID 是主身份，地址只是随连接更新的属性：已认证连上同一台设备后，
+    /// 把已有条目的 Address 更新为新地址（保留信任状态、显示名和计数）。
+    /// 没有对应条目时不新建，返回 false。
+    /// </summary>
+    public bool UpdateAddress(string? deviceId, string? address)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(address))
+        {
+            return false;
+        }
+
+        var key = BuildKey(deviceId, address);
+        if (key is null)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            var entry = Find(key);
+            if (entry is null)
+            {
+                return false;
+            }
+
+            var newAddress = address.Trim();
+            if (PeerAddress.Same(entry.Address, newAddress))
+            {
+                return false;
+            }
+
+            entry.Address = newAddress;
+            entry.LastSeen = DateTimeOffset.Now;
+            SaveLocked();
+            _log.Info("Trust", $"信任条目 {Describe(Clone(entry))} 的地址更新为 {newAddress}");
+            return true;
+        }
+    }
+
     /// <summary>取消信任（设备仍留在名单里，只是下次投屏要重新确认）。</summary>
     public bool Untrust(string key)
     {
@@ -336,7 +388,23 @@ public sealed class TrustedDeviceStore
                 return;
             }
 
-            var json = File.ReadAllText(path);
+            var raw = File.ReadAllText(path).Trim();
+            var migratedFromPlaintext = false;
+            string json;
+
+            if (raw.StartsWith(ProtectedPrefix, StringComparison.Ordinal))
+            {
+                var blob = Convert.FromBase64String(raw[ProtectedPrefix.Length..]);
+                var plain = ProtectedData.Unprotect(blob, Entropy, DataProtectionScope.CurrentUser);
+                json = Encoding.UTF8.GetString(plain);
+            }
+            else
+            {
+                // 旧版明文 JSON：照读，读完立刻重写为 DPAPI 密文（迁移）。
+                json = raw;
+                migratedFromPlaintext = raw.StartsWith("[", StringComparison.Ordinal);
+            }
+
             var list = JsonSerializer.Deserialize<List<Entry>>(json, JsonOptions);
             if (list is null)
             {
@@ -363,6 +431,14 @@ public sealed class TrustedDeviceStore
             {
                 _log.Info("Trust", $"已加载受信任设备名单：{_entries.Count} 台见过 / {trusted} 台已信任");
             }
+
+            if (migratedFromPlaintext)
+            {
+                lock (_gate)
+                {
+                    SaveLocked();
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -377,7 +453,9 @@ public sealed class TrustedDeviceStore
     {
         try
         {
-            AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(_entries, JsonOptions));
+            var json = JsonSerializer.Serialize(_entries, JsonOptions);
+            var blob = ProtectedData.Protect(Encoding.UTF8.GetBytes(json), Entropy, DataProtectionScope.CurrentUser);
+            AtomicFile.WriteAllText(FilePath, ProtectedPrefix + Convert.ToBase64String(blob));
         }
         catch (Exception ex)
         {
