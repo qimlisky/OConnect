@@ -173,6 +173,9 @@ jobs:
             } else {
               Write-Host "上一版本 $prevTag 没有 manifest-v$prev.json，本次只发布完整包，不生成增量包。"
             }
+            # gh 找不到资产会返回 1；这里已经按“没有上一版清单”正常降级，
+            # 必须清零退出码，否则 GitHub Actions 的 pwsh 步骤会误判为失败。
+            $LASTEXITCODE = 0
           }
 
           if ($hasPatch) {
@@ -317,3 +320,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "提交清空后的更新日志失败（exit=$LASTEXITCODE）" }
           git push origin "HEAD:refs/heads/$env:REF_NAME"
           if ($LASTEXITCODE -ne 0) { throw "推送清空后的更新日志失败（exit=$LASTEXITCODE）" }
+
+      - name: 合并 main 回 develop
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:REF_NAME -ne 'main') {
+            Write-Host "触发分支为 $env:REF_NAME，不是 main，跳过合并回 develop。"
+            exit 0
+          }
+          git fetch origin main develop
+          if ($LASTEXITCODE -ne 0) { throw "拉取 main/develop 失败（exit=$LASTEXITCODE）" }
+          git checkout -B develop origin/develop
+          if ($LASTEXITCODE -ne 0) { throw "切换到 develop 失败（exit=$LASTEXITCODE）" }
+          git merge --no-edit origin/main
+          if ($LASTEXITCODE -ne 0) {
+            git merge --abort
+            throw '将 main 合并回 develop 发生冲突，请手动处理。'
+          }
+          git push origin develop
+          if ($LASTEXITCODE -ne 0) { throw "推送 develop 失败（exit=$LASTEXITCODE）" }
