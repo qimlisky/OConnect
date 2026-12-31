@@ -54,7 +54,9 @@ jobs:
           $new = "$($v[0]).$($v[1]).$($v[2])"
           "version=$new" >> $env:GITHUB_OUTPUT
           "tag=v$new" >> $env:GITHUB_OUTPUT
-          Write-Host "上一版本=$cur，递增=$env:BUMP → 新版本=$new"
+          "prev-version=$cur" >> $env:GITHUB_OUTPUT
+          "prev-tag=$latestTag" >> $env:GITHUB_OUTPUT
+          Write-Host "上一版本=$cur，递增=$env:BUMP → 新版本=$new（上一版标签=$latestTag）"
 
       - name: 写入 Directory.Build.props
         shell: pwsh
@@ -114,11 +116,133 @@ jobs:
         run: |
           dotnet publish .\src\OHelper.Wpf\OHelper.Wpf.csproj -c Release -r win-x64 --self-contained false -o dist\OHelper
 
-      - name: 打包 zip
+      - name: 生成完整包与文件清单
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $ver = '${{ steps.ver.outputs.version }}'
+          $root = (Resolve-Path 'dist\OHelper').Path.TrimEnd('\')
+          $files = Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object {
+            $rel = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/')
+            if ($rel -match '^data/') { return }
+            [ordered]@{
+              path = $rel
+              size = $_.Length
+              sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          } | Sort-Object { $_['path'] }
+
+          $manifest = [ordered]@{
+            version = $ver
+            files = @($files)
+          }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "dist\manifest-v$ver.json" -Encoding utf8
+
           Compress-Archive -Path dist\OHelper -DestinationPath "dist\OHelper-v$ver-win-x64.zip" -Force
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - name: 生成增量包与 update.json
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ver = '${{ steps.ver.outputs.version }}'
+          $prev = '${{ steps.ver.outputs.prev-version }}'
+          $prevTag = '${{ steps.ver.outputs.prev-tag }}'
+          $hasPatch = $false
+
+          if ($prevTag) {
+            $dl = Join-Path $env:RUNNER_TEMP 'prev-manifest'
+            New-Item -ItemType Directory -Force -Path $dl | Out-Null
+            & gh release download $prevTag --pattern "manifest-v$prev.json" --dir $dl
+            $prevManifest = Join-Path $dl "manifest-v$prev.json"
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $prevManifest)) {
+              $hasPatch = $true
+            } else {
+              Write-Host "上一版本 $prevTag 没有 manifest-v$prev.json，本次只发布完整包，不生成增量包。"
+            }
+          }
+
+          if ($hasPatch) {
+            $old = Get-Content -LiteralPath $prevManifest -Raw | ConvertFrom-Json
+            $cur = Get-Content -LiteralPath "dist\manifest-v$ver.json" -Raw | ConvertFrom-Json
+
+            $oldMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+            foreach ($f in @($old.files)) { $oldMap[[string]$f.path] = [string]$f.sha256 }
+            $curMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+            foreach ($f in @($cur.files)) { $curMap[[string]$f.path] = [string]$f.sha256 }
+
+            $changed = @()
+            foreach ($f in @($cur.files)) {
+              $p = [string]$f.path
+              if (-not $oldMap.ContainsKey($p) -or $oldMap[$p] -ne [string]$f.sha256) {
+                $changed += [ordered]@{ path = $p; size = [long]$f.size; sha256 = [string]$f.sha256 }
+              }
+            }
+
+            $deleted = @()
+            foreach ($p in $oldMap.Keys) {
+              if (-not $curMap.ContainsKey([string]$p)) { $deleted += [string]$p }
+            }
+            $deleted = @($deleted | Sort-Object)
+
+            $staging = Join-Path $env:RUNNER_TEMP 'patch'
+            if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $staging | Out-Null
+            $root = (Resolve-Path 'dist\OHelper').Path.TrimEnd('\')
+            foreach ($entry in $changed) {
+              $rel = [string]$entry.path
+              $src = Join-Path $root ($rel.Replace('/', '\'))
+              $dst = Join-Path $staging ($rel.Replace('/', '\'))
+              $dir = Split-Path -Parent $dst
+              if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+              Copy-Item -LiteralPath $src -Destination $dst -Force
+            }
+
+            $patchManifest = [ordered]@{
+              version = $ver
+              fromVersion = $prev
+              files = @($changed)
+              delete = @($deleted)
+            }
+            $patchManifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $staging 'patch-manifest.json') -Encoding utf8
+
+            $patchName = "patch-v$ver-from-v$prev-win-x64.zip"
+            Compress-Archive -Path (Join-Path $staging '*') -DestinationPath "dist\$patchName" -Force
+            Write-Host "增量包：$patchName（修改/新增 $($changed.Count) 个文件，删除 $($deleted.Count) 个文件）"
+          }
+
+          function Get-Sha256([string]$path) {
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+
+          $fullName = "OHelper-v$ver-win-x64.zip"
+          $fullPath = Join-Path 'dist' $fullName
+          $patches = [ordered]@{}
+          if ($hasPatch) {
+            $patchName = "patch-v$ver-from-v$prev-win-x64.zip"
+            $patchPath = Join-Path 'dist' $patchName
+            $patches[$prev] = [ordered]@{
+              file = $patchName
+              size = (Get-Item -LiteralPath $patchPath).Length
+              sha256 = Get-Sha256 $patchPath
+            }
+          }
+
+          $update = [ordered]@{
+            version = $ver
+            tag = "v$ver"
+            full = [ordered]@{
+              file = $fullName
+              size = (Get-Item -LiteralPath $fullPath).Length
+              sha256 = Get-Sha256 $fullPath
+            }
+            patches = $patches
+          }
+          $update | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath 'dist\update.json' -Encoding utf8
+          Get-Content 'dist\update.json'
           Get-ChildItem dist | Select-Object Name, Length
 
       - name: 提交版本号、打标签并推送
@@ -139,8 +263,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
           $ver = '${{ steps.ver.outputs.version }}'
+          $prev = '${{ steps.ver.outputs.prev-version }}'
           $tag = '${{ steps.ver.outputs.tag }}'
           $notes = 'docs/更新日志.md'
           if (-not (Test-Path $notes)) { throw "缺少发布说明文件：$notes" }
-          gh release create $tag "dist\OHelper-v$ver-win-x64.zip" --title "OHelper $tag" --notes-file $notes
+
+          $full = "dist\OHelper-v$ver-win-x64.zip"
+          $manifest = "dist\manifest-v$ver.json"
+          $update = 'dist\update.json'
+          $patch = "dist\patch-v$ver-from-v$prev-win-x64.zip"
+
+          if (Test-Path $patch) {
+            & gh release create $tag $full $manifest $update $patch --title "OHelper $tag" --notes-file $notes
+          } else {
+            & gh release create $tag $full $manifest $update --title "OHelper $tag" --notes-file $notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败（exit=$LASTEXITCODE）" }

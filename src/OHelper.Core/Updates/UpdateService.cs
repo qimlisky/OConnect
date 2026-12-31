@@ -1,0 +1,615 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using OHelper.Core.Infrastructure;
+
+namespace OHelper.Core.Updates;
+
+/// <summary>
+/// 读取 GitHub Release 的 <c>update.json</c>，选择增量包或完整包，校验 SHA-256，
+/// 然后启动 PowerShell 更新脚本：主程序退出后由脚本备份、替换文件并在失败时回滚。
+/// </summary>
+public sealed class UpdateService
+{
+    public const string DefaultIndexUrl =
+        "https://github.com/qimlisky/OHelper/releases/latest/download/update.json";
+
+    private const string DownloadBase = "https://github.com/qimlisky/OHelper/releases/download";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private readonly LogService _log;
+    private readonly HttpClient _http;
+    private readonly string _indexUrl;
+
+    public UpdateService(LogService log, string? indexUrl = null, HttpClient? http = null)
+    {
+        _log = log;
+        _indexUrl = string.IsNullOrWhiteSpace(indexUrl) ? DefaultIndexUrl : indexUrl;
+        _http = http ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        if (_http.DefaultRequestHeaders.UserAgent.Count == 0)
+        {
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("OHelper-Updater/1.0");
+        }
+    }
+
+    /// <summary>当前 Core 程序集版本（与 Directory.Build.props 的 Version 同步）。</summary>
+    public static string CurrentVersion
+    {
+        get
+        {
+            var version = typeof(UpdateService).Assembly.GetName().Version;
+            return version is null
+                ? "0.0.0"
+                : $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}";
+        }
+    }
+
+    /// <summary>
+    /// 检查最新 Release。没有新版本返回 null；有新版本时优先返回当前版本对应的增量包，
+    /// 没有对应增量包则回退完整包。
+    /// </summary>
+    public async Task<UpdatePlan?> CheckAsync(CancellationToken ct = default)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+
+        using var response = await _http.GetAsync(_indexUrl, timeout.Token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+        var index = JsonSerializer.Deserialize<UpdateIndex>(json, JsonOptions)
+            ?? throw new InvalidDataException("update.json 内容为空");
+
+        if (!TryParseVersion(index.Version, out var latest))
+        {
+            throw new InvalidDataException($"update.json 版本号无效：{index.Version}");
+        }
+
+        var currentText = CurrentVersion;
+        TryParseVersion(currentText, out var current);
+        _log.Info("Update", $"检查更新：当前 {currentText}，最新 {index.Version}");
+
+        if (latest <= current)
+        {
+            return null;
+        }
+
+        UpdateAssetInfo? selected = null;
+        var isPatch = false;
+        if (index.Patches is not null)
+        {
+            foreach (var pair in index.Patches)
+            {
+                if (string.Equals(pair.Key, currentText, StringComparison.OrdinalIgnoreCase)
+                    && IsValidAsset(pair.Value))
+                {
+                    selected = pair.Value;
+                    isPatch = true;
+                    break;
+                }
+            }
+        }
+
+        if (selected is null)
+        {
+            selected = index.Full;
+            isPatch = false;
+        }
+
+        if (selected is null || !IsValidAsset(selected))
+        {
+            throw new InvalidDataException("update.json 缺少可用的更新包信息");
+        }
+
+        var tag = string.IsNullOrWhiteSpace(index.Tag) ? "v" + index.Version : index.Tag!.Trim();
+        var fileName = Path.GetFileName(selected.File);
+        if (string.IsNullOrWhiteSpace(fileName) || fileName is "." or "..")
+        {
+            throw new InvalidDataException($"更新包文件名无效：{selected.File}");
+        }
+
+        var url = $"{DownloadBase}/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(fileName)}";
+        _log.Info("Update", $"发现新版本 {index.Version}，使用{(isPatch ? "增量包" : "完整包")}：{fileName}");
+        return new UpdatePlan(currentText, index.Version, selected, isPatch, url);
+    }
+
+    /// <summary>下载更新包并完成整包校验；增量包还会校验包内每个文件。</summary>
+    public async Task<string> DownloadAsync(
+        UpdatePlan plan,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default)
+    {
+        Directory.CreateDirectory(AppPaths.UpdateDirectory);
+        var fileName = Path.GetFileName(plan.Asset.File);
+        if (string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            throw new InvalidDataException("更新包文件名无效");
+        }
+
+        var destination = Path.Combine(AppPaths.UpdateDirectory, fileName);
+        var temp = destination + ".part";
+
+        try
+        {
+            _log.Info("Update", $"开始下载更新包：{fileName}（{plan.Asset.Size} 字节）");
+            using var response = await _http.GetAsync(
+                plan.DownloadUrl,
+                HttpCompletionOption.ResponseHeadersRead,
+                ct).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+
+            var total = response.Content.Headers.ContentLength ?? plan.Asset.Size;
+            var lastPercent = -1;
+            await using (var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+            await using (var output = new FileStream(
+                temp,
+                FileMode.Create,
+                FileAccess.Write,
+                FileShare.None,
+                bufferSize: 81920,
+                useAsync: true))
+            {
+                var buffer = new byte[81920];
+                long received = 0;
+                int read;
+                while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    received += read;
+                    if (progress is not null && total > 0)
+                    {
+                        var percent = (int)Math.Clamp(received * 100.0 / total, 0, 100);
+                        if (percent != lastPercent)
+                        {
+                            lastPercent = percent;
+                            progress.Report(percent / 100.0);
+                        }
+                    }
+                }
+            }
+
+            var actualSize = new FileInfo(temp).Length;
+            if (plan.Asset.Size > 0 && actualSize != plan.Asset.Size)
+            {
+                throw new InvalidDataException($"更新包大小不匹配：期望 {plan.Asset.Size}，实际 {actualSize}");
+            }
+
+            var actualHash = await ComputeSha256Async(temp, ct).ConfigureAwait(false);
+            if (!string.Equals(actualHash, plan.Asset.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("更新包 SHA-256 校验失败");
+            }
+
+            if (plan.IsPatch)
+            {
+                ValidatePatchPackage(temp, plan);
+            }
+            else
+            {
+                ValidateFullPackage(temp);
+            }
+
+            File.Move(temp, destination, overwrite: true);
+            progress?.Report(1.0);
+            _log.Info("Update", $"更新包校验通过：{fileName}（{actualSize} 字节）");
+            return destination;
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(temp))
+                {
+                    File.Delete(temp);
+                }
+            }
+            catch
+            {
+                // 清理临时文件失败不覆盖原始异常
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 启动独立的 PowerShell 更新脚本。脚本会等当前进程退出后再替换文件；
+    /// 调用方启动脚本后应立即退出主程序。
+    /// </summary>
+    public void LaunchApplyScript(string packagePath, UpdatePlan plan)
+    {
+        Directory.CreateDirectory(AppPaths.UpdateDirectory);
+        var scriptPath = Path.Combine(AppPaths.UpdateDirectory, "apply-update.ps1");
+        File.WriteAllText(scriptPath, ApplyScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exe))
+        {
+            exe = Path.Combine(AppContext.BaseDirectory, "OHelper.exe");
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            WorkingDirectory = AppPaths.UpdateDirectory,
+        };
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-ExecutionPolicy");
+        psi.ArgumentList.Add("Bypass");
+        psi.ArgumentList.Add("-File");
+        psi.ArgumentList.Add(scriptPath);
+        psi.ArgumentList.Add("-ParentPid");
+        psi.ArgumentList.Add(Environment.ProcessId.ToString());
+        psi.ArgumentList.Add("-AppDir");
+        psi.ArgumentList.Add(AppContext.BaseDirectory);
+        psi.ArgumentList.Add("-WorkDir");
+        psi.ArgumentList.Add(AppPaths.UpdateDirectory);
+        psi.ArgumentList.Add("-Package");
+        psi.ArgumentList.Add(packagePath);
+        psi.ArgumentList.Add("-Mode");
+        psi.ArgumentList.Add(plan.IsPatch ? "patch" : "full");
+        psi.ArgumentList.Add("-RestartExe");
+        psi.ArgumentList.Add(exe);
+
+        var process = Process.Start(psi)
+            ?? throw new InvalidOperationException("无法启动更新脚本");
+        _log.Info("Update", $"已启动更新脚本（PID={process.Id}），等待主程序退出后替换文件");
+    }
+
+    private static bool TryParseVersion(string? text, out Version version)
+    {
+        version = new Version(0, 0, 0);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var clean = text.Trim().TrimStart('v', 'V');
+        var cut = clean.IndexOfAny(new[] { '-', '+' });
+        if (cut >= 0)
+        {
+            clean = clean[..cut];
+        }
+
+        if (!Version.TryParse(clean, out var parsed))
+        {
+            return false;
+        }
+
+        version = new Version(parsed.Major, parsed.Minor, Math.Max(parsed.Build, 0));
+        return true;
+    }
+
+    private static bool IsValidAsset(UpdateAssetInfo? asset) =>
+        asset is not null
+        && !string.IsNullOrWhiteSpace(asset.File)
+        && !string.IsNullOrWhiteSpace(asset.Sha256);
+
+    private static async Task<string> ComputeSha256Async(string path, CancellationToken ct)
+    {
+        await using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 81920,
+            useAsync: true);
+        using var sha = SHA256.Create();
+        var hash = await sha.ComputeHashAsync(stream, ct).ConfigureAwait(false);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static void ValidatePatchPackage(string zipPath, UpdatePlan plan)
+    {
+        using var archive = ZipFile.OpenRead(zipPath);
+        var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in archive.Entries)
+        {
+            var name = NormalizeEntryName(entry.FullName);
+            if (name.EndsWith('/'))
+            {
+                continue;
+            }
+
+            if (!IsSafeRelativePath(name))
+            {
+                throw new InvalidDataException($"增量包包含不安全路径：{name}");
+            }
+
+            entries[name] = entry;
+        }
+
+        if (!entries.TryGetValue("patch-manifest.json", out var manifestEntry))
+        {
+            throw new InvalidDataException("增量包缺少 patch-manifest.json");
+        }
+
+        PatchManifest manifest;
+        using (var stream = manifestEntry.Open())
+        {
+            manifest = JsonSerializer.Deserialize<PatchManifest>(stream, JsonOptions)
+                ?? throw new InvalidDataException("patch-manifest.json 内容为空");
+        }
+
+        if (!string.Equals(manifest.Version, plan.Version, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"增量包版本不匹配：期望 {plan.Version}，实际 {manifest.Version}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(manifest.FromVersion)
+            && !string.Equals(manifest.FromVersion, plan.CurrentVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"增量包来源版本不匹配：期望 {plan.CurrentVersion}，实际 {manifest.FromVersion}");
+        }
+
+        foreach (var file in manifest.Files ?? new List<PatchFileInfo>())
+        {
+            var rel = NormalizeEntryName(file.Path);
+            if (!IsSafeRelativePath(rel))
+            {
+                throw new InvalidDataException($"增量包清单包含不安全路径：{rel}");
+            }
+
+            if (!entries.TryGetValue(rel, out var entry))
+            {
+                throw new InvalidDataException($"增量包缺少文件：{rel}");
+            }
+
+            if (entry.Length != file.Size)
+            {
+                throw new InvalidDataException($"增量包文件大小不匹配：{rel}");
+            }
+
+            using var stream = entry.Open();
+            using var sha = SHA256.Create();
+            var hash = Convert.ToHexString(sha.ComputeHash(stream)).ToLowerInvariant();
+            if (!string.Equals(hash, file.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"增量包文件校验失败：{rel}");
+            }
+        }
+
+        foreach (var path in manifest.Delete ?? new List<string>())
+        {
+            var rel = NormalizeEntryName(path);
+            if (!IsSafeRelativePath(rel))
+            {
+                throw new InvalidDataException($"增量包删除清单包含不安全路径：{rel}");
+            }
+        }
+    }
+
+    private static void ValidateFullPackage(string zipPath)
+    {
+        using var archive = ZipFile.OpenRead(zipPath);
+        var hasExe = false;
+        foreach (var entry in archive.Entries)
+        {
+            var name = NormalizeEntryName(entry.FullName);
+            if (name.EndsWith('/'))
+            {
+                continue;
+            }
+
+            if (!IsSafeRelativePath(name))
+            {
+                throw new InvalidDataException($"完整包包含不安全路径：{name}");
+            }
+
+            if (name.Equals("OHelper.exe", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("OHelper/OHelper.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                hasExe = true;
+            }
+        }
+
+        if (!hasExe)
+        {
+            throw new InvalidDataException("完整包中找不到 OHelper.exe");
+        }
+    }
+
+    private static string NormalizeEntryName(string? name) =>
+        (name ?? string.Empty).Replace('\\', '/');
+
+    private static bool IsSafeRelativePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.StartsWith('/') || Path.IsPathRooted(path))
+        {
+            return false;
+        }
+
+        if (path.Contains(':'))
+        {
+            return false;
+        }
+
+        var segments = path.Split('/');
+        foreach (var segment in segments)
+        {
+            if (segment.Length == 0 || segment == "." || segment == "..")
+            {
+                return false;
+            }
+        }
+
+        return !segments[0].Equals("data", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private const string ApplyScript = """
+    param(
+        [int]$ParentPid,
+        [string]$AppDir,
+        [string]$WorkDir,
+        [string]$Package,
+        [string]$Mode,
+        [string]$RestartExe
+    )
+
+    $ErrorActionPreference = 'Stop'
+
+    function Write-UpdateLog([string]$message) {
+        try {
+            New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+            Add-Content -LiteralPath (Join-Path $WorkDir 'apply.log') -Value ("{0} {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $message) -Encoding UTF8
+        } catch { }
+    }
+
+    function Test-SafeRelativePath([string]$path) {
+        if ([string]::IsNullOrWhiteSpace($path)) { return $false }
+        if ($path.StartsWith('/') -or [IO.Path]::IsPathRooted($path)) { return $false }
+        if ($path.Contains(':')) { return $false }
+        $segments = $path.Replace('\', '/').Split('/')
+        foreach ($seg in $segments) {
+            if ($seg -eq '' -or $seg -eq '.' -or $seg -eq '..') { return $false }
+        }
+        $first = $segments[0]
+        if ($first.Equals('data', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+        return $true
+    }
+
+    function Resolve-TargetPath([string]$root, [string]$relative) {
+        $normalized = $relative.Replace('/', '\')
+        $full = [IO.Path]::GetFullPath((Join-Path $root $normalized))
+        $rootFull = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+        if (-not $full.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unsafe path: $relative"
+        }
+        return $full
+    }
+
+    $appDirFull = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
+    $workDirFull = [IO.Path]::GetFullPath($WorkDir).TrimEnd('\')
+    $staging = Join-Path $workDirFull ("staging-" + [Guid]::NewGuid().ToString('N'))
+    $backup = Join-Path $workDirFull ("backup-" + [Guid]::NewGuid().ToString('N'))
+    $created = New-Object System.Collections.Generic.List[string]
+    $backedUp = New-Object System.Collections.Generic.List[string]
+
+    try {
+        Write-UpdateLog ("start mode=$Mode package=$Package")
+        try {
+            Wait-Process -Id $ParentPid -Timeout 45 -ErrorAction SilentlyContinue
+        } catch { }
+        Start-Sleep -Milliseconds 500
+        if (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {
+            Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 500
+        }
+
+        if (-not (Test-Path -LiteralPath $Package)) { throw "Package not found: $Package" }
+        New-Item -ItemType Directory -Force -Path $staging | Out-Null
+        Expand-Archive -LiteralPath $Package -DestinationPath $staging -Force
+
+        $srcRoot = $staging
+        $targets = New-Object System.Collections.Generic.List[object]
+        $deletePaths = New-Object System.Collections.Generic.List[string]
+
+        if ($Mode -eq 'patch') {
+            $manifestPath = Join-Path $staging 'patch-manifest.json'
+            if (-not (Test-Path -LiteralPath $manifestPath)) { throw 'patch-manifest.json not found' }
+            $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($f in @($manifest.files)) {
+                $rel = [string]$f.path
+                if (-not (Test-SafeRelativePath $rel)) { throw "Unsafe path in patch manifest: $rel" }
+                $src = Resolve-TargetPath $staging ($rel.Replace('/', '\'))
+                if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing file in patch: $rel" }
+                $info = Get-Item -LiteralPath $src
+                if ($info.Length -ne [long]$f.size) { throw "Size mismatch: $rel" }
+                $actual = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actual -ne ([string]$f.sha256).ToLowerInvariant()) { throw "SHA256 mismatch: $rel" }
+                $targets.Add([pscustomobject]@{ Relative = $rel; Source = $src })
+            }
+            foreach ($d in @($manifest.delete)) {
+                $rel = [string]$d
+                if (-not (Test-SafeRelativePath $rel)) { throw "Unsafe delete path: $rel" }
+                $deletePaths.Add($rel)
+            }
+        } else {
+            if (Test-Path -LiteralPath (Join-Path $staging 'OHelper.exe') -PathType Leaf) {
+                $srcRoot = $staging
+            } elseif (Test-Path -LiteralPath (Join-Path $staging 'OHelper\OHelper.exe') -PathType Leaf) {
+                $srcRoot = Join-Path $staging 'OHelper'
+            } else {
+                throw 'Full package does not contain OHelper.exe'
+            }
+            $srcRootFull = [IO.Path]::GetFullPath($srcRoot).TrimEnd('\')
+            foreach ($file in Get-ChildItem -LiteralPath $srcRoot -Recurse -File) {
+                $rel = $file.FullName.Substring($srcRootFull.Length).TrimStart('\').Replace('\', '/')
+                if (-not (Test-SafeRelativePath $rel)) { throw "Unsafe path in package: $rel" }
+                $targets.Add([pscustomobject]@{ Relative = $rel; Source = $file.FullName })
+            }
+        }
+
+        New-Item -ItemType Directory -Force -Path $backup | Out-Null
+
+        foreach ($item in $targets) {
+            $dest = Resolve-TargetPath $appDirFull ($item.Relative.Replace('/', '\'))
+            if (Test-Path -LiteralPath $dest -PathType Leaf) {
+                $backupDest = Resolve-TargetPath $backup ($item.Relative.Replace('/', '\'))
+                $backupDir = Split-Path -Parent $backupDest
+                if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Force -Path $backupDir | Out-Null }
+                Copy-Item -LiteralPath $dest -Destination $backupDest -Force
+                $backedUp.Add($item.Relative)
+            } else {
+                $created.Add($item.Relative)
+            }
+            $destDir = Split-Path -Parent $dest
+            if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+            Copy-Item -LiteralPath $item.Source -Destination $dest -Force
+        }
+
+        foreach ($rel in $deletePaths) {
+            $dest = Resolve-TargetPath $appDirFull ($rel.Replace('/', '\'))
+            if (Test-Path -LiteralPath $dest -PathType Leaf) {
+                $backupDest = Resolve-TargetPath $backup ($rel.Replace('/', '\'))
+                $backupDir = Split-Path -Parent $backupDest
+                if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Force -Path $backupDir | Out-Null }
+                Copy-Item -LiteralPath $dest -Destination $backupDest -Force
+                $backedUp.Add($rel)
+                Remove-Item -LiteralPath $dest -Force
+            }
+        }
+
+        Write-UpdateLog "success"
+        try { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        try { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        try { Remove-Item -LiteralPath $Package -Force -ErrorAction SilentlyContinue } catch { }
+    } catch {
+        $err = $_.Exception.Message
+        Write-UpdateLog ("failed: " + $err)
+        foreach ($rel in $created) {
+            try {
+                $dest = Resolve-TargetPath $appDirFull ($rel.Replace('/', '\'))
+                if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue }
+            } catch { }
+        }
+        foreach ($rel in $backedUp) {
+            try {
+                $src = Resolve-TargetPath $backup ($rel.Replace('/', '\'))
+                $dest = Resolve-TargetPath $appDirFull ($rel.Replace('/', '\'))
+                if (Test-Path -LiteralPath $src) {
+                    $destDir = Split-Path -Parent $dest
+                    if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+                    Copy-Item -LiteralPath $src -Destination $dest -Force
+                }
+            } catch { }
+        }
+        try { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        try { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    }
+
+    try {
+        if (Test-Path -LiteralPath $RestartExe) {
+            Start-Process -FilePath $RestartExe -WorkingDirectory $appDirFull
+        }
+    } catch { Write-UpdateLog ("restart failed: " + $_.Exception.Message) }
+    """;
+}

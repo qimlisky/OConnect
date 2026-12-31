@@ -14,6 +14,7 @@ using OHelper.Core.Infrastructure;
 using OHelper.Core.Models;
 using OHelper.Core.Net;
 using OHelper.Core.SystemIntegration;
+using OHelper.Core.Updates;
 using OHelper.Wpf.Earbuds;
 using OHelper.Wpf.Hosting;
 using OHelper.Wpf.Shell;
@@ -32,6 +33,11 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     private readonly AppHost _host;
     private readonly VolumeController _volumeController;
     private readonly TrustedDeviceStore _trusted;
+    private readonly UpdateService _updates;
+
+    private UpdatePlan? _pendingUpdate;
+    private bool _updateBusy;
+    private string _updateStatusText = "还没有检查更新。";
 
     /// <summary>拖音量滑杆的去抖定时器：停手 350ms 才试听一声，不然拖动时会连环响。</summary>
     private readonly DispatcherTimer _noticeVolumePreview = new() { Interval = TimeSpan.FromMilliseconds(350) };
@@ -51,6 +57,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         _host = host;
         _volumeController = new VolumeController(host.Log);
         _trusted = new TrustedDeviceStore(host.Log);
+        _updates = new UpdateService(host.Log);
 
         LogCategories = new ObservableCollection<LogCategoryOption>(
         [
@@ -160,6 +167,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         });
 
         TestNoticeSoundCommand = new RelayCommand(() => _host.PlayNoticeSound());
+        CheckUpdateCommand = new RelayCommand(() => _ = CheckUpdateAsync(), () => !_updateBusy);
+        InstallUpdateCommand = new RelayCommand(
+            () => _ = InstallUpdateAsync(),
+            () => _pendingUpdate is not null && !_updateBusy);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -984,7 +995,24 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         }
     }
 
-    // ── 关于 ─────────────────────────────────────────────────────────────
+    // ── 关于 / 更新 ───────────────────────────────────────────────────────
+
+    public string UpdateStatusText
+    {
+        get => _updateStatusText;
+        private set
+        {
+            _updateStatusText = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public Visibility UpdateInstallVisibility =>
+        _pendingUpdate is not null ? Visibility.Visible : Visibility.Collapsed;
+
+    public string CheckUpdateButtonText => _updateBusy ? "检查中..." : "检查更新";
+
+    public string InstallUpdateButtonText => _updateBusy ? "下载中..." : "下载并更新";
 
     public string VersionText =>
         $"OHelper {Assembly.GetExecutingAssembly().GetName().Version?.ToString(3)}（WPF / .NET {Environment.Version.ToString(2)}）";
@@ -1007,9 +1035,130 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public RelayCommand RefreshPortsCommand { get; }
     public RelayCommand KillAllPortOwnersCommand { get; }
     public RelayCommand CopyDiagnosticsCommand { get; }
+    public RelayCommand CheckUpdateCommand { get; }
+    public RelayCommand InstallUpdateCommand { get; }
 
     /// <summary>设置页「试听」按钮：按当前音量响一声，不受节流限制。</summary>
     public RelayCommand TestNoticeSoundCommand { get; }
+
+    // ── 更新 ─────────────────────────────────────────────────────────────
+
+    private async Task CheckUpdateAsync()
+    {
+        if (_updateBusy)
+        {
+            return;
+        }
+
+        _updateBusy = true;
+        _pendingUpdate = null;
+        UpdateStatusText = "正在检查更新...";
+        RefreshUpdateState();
+
+        try
+        {
+            var plan = await _updates.CheckAsync();
+            if (plan is null)
+            {
+                UpdateStatusText = $"当前已是最新版本（{UpdateService.CurrentVersion}）。";
+            }
+            else
+            {
+                _pendingUpdate = plan;
+                var packageText = plan.IsPatch ? "增量包" : "完整包";
+                UpdateStatusText =
+                    $"发现新版本 {plan.Version}，将使用{packageText}下载（{FormatUpdateSize(plan.Asset.Size)}）。";
+            }
+        }
+        catch (Exception ex)
+        {
+            _host.Log.Warn("Update", $"检查更新失败：{ex.Message}");
+            UpdateStatusText = "检查更新失败：" + ex.Message;
+        }
+        finally
+        {
+            _updateBusy = false;
+            RefreshUpdateState();
+        }
+    }
+
+    private async Task InstallUpdateAsync()
+    {
+        if (_updateBusy || _pendingUpdate is null)
+        {
+            return;
+        }
+
+        var plan = _pendingUpdate;
+        var owner = Application.Current?.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive)
+            ?? Application.Current?.MainWindow;
+        var allowed = Views.ConfirmWindow.Ask(
+            "更新 OHelper",
+            $"下载并安装 OHelper {plan.Version}？\n\n更新期间程序会退出并自动重启，本地配置、设备和日志都不会丢失。",
+            okText: "下载并更新",
+            owner: owner);
+        if (!allowed)
+        {
+            return;
+        }
+
+        _updateBusy = true;
+        UpdateStatusText = "正在下载更新包...";
+        RefreshUpdateState();
+
+        try
+        {
+            var progress = new Progress<double>(value =>
+            {
+                UpdateStatusText = $"正在下载更新包... {value * 100:0}%";
+            });
+            var package = await _updates.DownloadAsync(plan, progress);
+            UpdateStatusText = "下载完成，正在启动更新并重启程序...";
+            _updates.LaunchApplyScript(package, plan);
+            _host.Log.Info("Update", $"开始应用更新：{plan.CurrentVersion} → {plan.Version}（{(plan.IsPatch ? "增量包" : "完整包")}）");
+            await Task.Delay(250);
+            OHelper.Wpf.App.ExitCompletely();
+        }
+        catch (Exception ex)
+        {
+            _host.Log.Warn("Update", $"下载或应用更新失败：{ex.Message}");
+            UpdateStatusText = "更新失败：" + ex.Message;
+            _updateBusy = false;
+            RefreshUpdateState();
+        }
+    }
+
+    private void RefreshUpdateState()
+    {
+        CheckUpdateCommand.RaiseCanExecuteChanged();
+        InstallUpdateCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(UpdateInstallVisibility));
+        OnPropertyChanged(nameof(CheckUpdateButtonText));
+        OnPropertyChanged(nameof(InstallUpdateButtonText));
+    }
+
+    private static string FormatUpdateSize(long bytes)
+    {
+        const double kb = 1024.0;
+        const double mb = kb * 1024.0;
+        const double gb = mb * 1024.0;
+        if (bytes >= gb)
+        {
+            return $"{bytes / gb:0.0} GB";
+        }
+
+        if (bytes >= mb)
+        {
+            return $"{bytes / mb:0.0} MB";
+        }
+
+        if (bytes >= kb)
+        {
+            return $"{bytes / kb:0.0} KB";
+        }
+
+        return $"{bytes} B";
+    }
 
     // ── 内部 ─────────────────────────────────────────────────────────────
 

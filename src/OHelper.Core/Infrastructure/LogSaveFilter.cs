@@ -47,7 +47,7 @@ public sealed class LogSaveFilter
         // 连接链路（信任判断、自动/手动拨号、连接结果、设备增删）同样常开：量很小，
         // 却是排查「为什么自动连/为什么连不上」的关键证据（2026-12-31）。
         // Discovery 不常开：AD/广播/SSDP 细节默认全部降到 Debug，避免刷屏。
-        if (category is "Health" or "Crash" or "Trust" or "Session" or "Device")
+        if (category is "Health" or "Crash" or "Trust" or "Session" or "Device" or "Update")
         {
             return true;
         }

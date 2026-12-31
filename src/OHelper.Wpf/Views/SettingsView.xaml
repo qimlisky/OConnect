@@ -699,6 +699,15 @@
                         <TextBlock Text="关于" Style="{StaticResource SectionTitle}" />
                         <TextBlock Text="{Binding VersionText}" FontWeight="SemiBold" Margin="0,0,0,2" />
                         <TextBlock Text="{Binding AuthorText}" Style="{StaticResource Caption}" Margin="0,0,0,6" />
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                            <Button Content="{Binding CheckUpdateButtonText}" Style="{StaticResource GhostButton}"
+                                    Command="{Binding CheckUpdateCommand}" Margin="0,0,8,0" />
+                            <Button Content="{Binding InstallUpdateButtonText}" Style="{StaticResource GhostButton}"
+                                    Command="{Binding InstallUpdateCommand}"
+                                    Visibility="{Binding UpdateInstallVisibility}" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding UpdateStatusText}" Style="{StaticResource Caption}"
+                                   TextWrapping="Wrap" Margin="0,0,0,6" />
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
                                    Text="本地优先的实现：设备发现、文件互传、剪贴板/通知同步、系统音量控制全部走局域网，不登录账号、不上传遥测、不访问 OPPO 云端接口，因此不存在账号风险。" />
                     </StackPanel>

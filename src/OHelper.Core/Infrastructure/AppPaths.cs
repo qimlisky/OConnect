@@ -249,6 +249,9 @@ public static class AppPaths
 
     public static string LogDirectory { get; } = EnsureDirectory(Path.Combine(Root, "logs"));
 
+    /// <summary>更新包、更新脚本、临时解压和回滚备份目录（位于 data\updates，更新时保留）。</summary>
+    public static string UpdateDirectory { get; } = EnsureDirectory(Path.Combine(Root, "updates"));
+
     /// <summary>Windows 当前实际使用的 Downloads 目录（用户可能在资源管理器里改过盘符/路径）。</summary>
     public static string UserDownloadsDirectory { get; } = ResolveUserDownloadsDirectory();
 
