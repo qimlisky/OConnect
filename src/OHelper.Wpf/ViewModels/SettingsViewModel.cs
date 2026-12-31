@@ -31,7 +31,6 @@ namespace OHelper.Wpf.ViewModels;
 public sealed class SettingsViewModel : INotifyPropertyChanged
 {
     private readonly AppHost _host;
-    private readonly VolumeController _volumeController;
     private readonly TrustedDeviceStore _trusted;
     private readonly UpdateService _updates;
 
@@ -45,8 +44,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     /// <summary>调通知透明度时的去抖：停手 260ms 再在通知位置弹一条预览，拖动时不刷屏。</summary>
     private readonly DispatcherTimer _noticeStylePreview = new() { Interval = TimeSpan.FromMilliseconds(260) };
 
-    private double _volumeLevel;
-    private bool _muted;
     private string _diagnosticText = string.Empty;
     private string _diagnosticPorts = string.Empty;
     private string _portStatus = "还没检测。点「重新检测」看 10152 / 46999 / 7236 现在被谁占着。";
@@ -55,7 +52,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public SettingsViewModel(AppHost host)
     {
         _host = host;
-        _volumeController = new VolumeController(host.Log);
         _trusted = new TrustedDeviceStore(host.Log);
         _updates = new UpdateService(host.Log);
 
@@ -84,7 +80,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             AccentOptions.Add(_selectedAccent);
         }
 
-        LoadVolume();
         RefreshDiagnostics();
         RefreshPorts();
         RefreshTrusted();
@@ -120,12 +115,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         OpenDownloadFolderCommand = new RelayCommand(() => OpenFolder(S.DownloadFolder));
         OpenConfigFolderCommand = new RelayCommand(() => OpenFolder(CoreAppPaths.ConfigDirectory));
         OpenLogFolderCommand = new RelayCommand(() => OpenFolder(CoreAppPaths.LogDirectory));
-        ToggleMuteCommand = new RelayCommand(() =>
-        {
-            _muted = !_muted;
-            _volumeController.SetMute(_muted);
-            OnPropertyChanged(nameof(MuteButtonText));
-        });
         RestartLanCommand = new RelayCommand(async () =>
         {
             try
@@ -540,45 +529,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             OnPropertyChanged();
         }
     }
-
-    // ── 声音 ─────────────────────────────────────────────────────────────
-
-    private void LoadVolume()
-    {
-        try
-        {
-            _volumeLevel = _volumeController.GetVolume();
-            _muted = _volumeController.GetMute();
-        }
-        catch (Exception ex)
-        {
-            _host.Log.Warn("Settings", $"读取系统音量失败：{ex.Message}");
-        }
-
-        OnPropertyChanged(nameof(Volume));
-        OnPropertyChanged(nameof(MuteButtonText));
-        OnPropertyChanged(nameof(VolumeHint));
-    }
-
-    public double Volume
-    {
-        get => _volumeLevel;
-        set
-        {
-            var level = Math.Round(Math.Clamp(value, 0, 100));
-            if (Math.Abs(_volumeLevel - level) < 0.01) return;
-
-            _volumeLevel = level;
-            _volumeController.SetVolume((int)level);
-            OnPropertyChanged();
-        }
-    }
-
-    public string MuteButtonText => _muted ? "取消静音" : "静音";
-
-    public string VolumeHint => _volumeController.IsAvailable
-        ? "改的是本机系统音量（和 Windows 音量条是同一个），投屏的声音也走它。"
-        : "本机音量接口不可用（没有音频输出设备时会出现），这一栏改不动。";
 
     // ── 安全与信任 ───────────────────────────────────────────────────────
 
@@ -1055,7 +1005,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public RelayCommand OpenDownloadFolderCommand { get; }
     public RelayCommand OpenConfigFolderCommand { get; }
     public RelayCommand OpenLogFolderCommand { get; }
-    public RelayCommand ToggleMuteCommand { get; }
     public RelayCommand RestartLanCommand { get; }
     public RelayCommand RefreshDiagnosticsCommand { get; }
     public RelayCommand RefreshPortsCommand { get; }

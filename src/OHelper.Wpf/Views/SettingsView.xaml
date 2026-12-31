@@ -11,7 +11,7 @@
     <!--
         设置页 —— 数据接 Core 的 SettingsService。
         2026-12-15 按使用频率重排（用户拍板）：
-        ①连接与设备 ②文件与传输 ③通知 ④剪贴板与声音 ⑤外观与启动 ⑥数据与日志 → 诊断（收起）→ 关于。
+        ①连接与设备 ②文件与传输 ③通知 ④剪贴板 ⑤外观与启动 ⑥数据与日志 → 诊断（收起）→ 关于。
         逻辑：①②是「为了用」，③④⑤是「设一次」，⑥是「查问题」；
         细节项（提示音/弹出时长、日志类别、局域网端口）收进 Expander，首屏只留常动项。
         没有实现能力的项禁用并写明原因，不做假开关。
@@ -99,7 +99,7 @@
                             Click="OnJumpToSection" Tag="SectionFiles" />
                     <Button Content="通知" Style="{StaticResource TocButton}"
                             Click="OnJumpToSection" Tag="SectionNotifications" />
-                    <Button Content="剪贴板与声音" Style="{StaticResource TocButton}"
+                    <Button Content="剪贴板" Style="{StaticResource TocButton}"
                             Click="OnJumpToSection" Tag="SectionClipboard" />
                     <Button Content="外观与启动" Style="{StaticResource TocButton}"
                             Click="OnJumpToSection" Tag="SectionAppearance" />
@@ -437,31 +437,14 @@
                     </StackPanel>
                 </Border>
 
-                <!-- ④ 剪贴板与声音：两个小卡合一 -->
+                <!-- ④ 剪贴板 -->
                 <Border x:Name="SectionClipboard" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
-                        <TextBlock Text="剪贴板与声音" Style="{StaticResource SectionTitle}" />
+                        <TextBlock Text="剪贴板" Style="{StaticResource SectionTitle}" />
                         <CheckBox Content="电脑 ↔ 手机 剪贴板同步" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding EnableClipboardSync, Mode=TwoWay}" Margin="0,0,0,6" />
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,12"
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
                                    Text="默认关闭。开启后，电脑与手机会双向同步剪贴板文本；关闭后双向都停止（单条上限 64K 字符）。" />
-
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="96" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="系统音量" Style="{StaticResource SettingLabel}" />
-                            <Slider Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="1"
-                                    IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                    Value="{Binding Volume, Mode=TwoWay}" Margin="0,0,12,0" />
-                            <Button Grid.Column="2" Content="{Binding MuteButtonText}"
-                                    Style="{StaticResource GhostButton}"
-                                    Command="{Binding ToggleMuteCommand}" />
-                        </Grid>
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                   Text="{Binding VolumeHint}" />
                     </StackPanel>
                 </Border>
 
