@@ -2730,6 +2730,16 @@ public sealed class AppHost : IAsyncDisposable
         _started = true;
         Log.Info("App", $"启动 OHelper WPF v{Log.Version}（.NET {Environment.Version}）");
 
+        // 按设置同步右键「发送到」快捷方式：程序换目录/升级后修正目标，设置关闭时清掉残留。
+        try
+        {
+            SendToMenuService.Sync(Settings.Current.EnableSendToMenu, Environment.ProcessPath, Log);
+        }
+        catch (Exception ex)
+        {
+            Log.Exception("Shell", ex, "同步右键发送到菜单失败");
+        }
+
         // 提示音音量：播放时读的是 NoticeChime.Volume 这个静态字段，
         // 进程启动时从 settings.json 灌一次，之后由设置页的滑杆实时改。
         NoticeChime.Volume = NoticeVolume;

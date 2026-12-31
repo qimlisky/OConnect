@@ -42,6 +42,9 @@ public sealed class AppSettings
     /// <summary>接收文件的默认保存目录。</summary>
     public string DownloadFolder { get; set; } = Infrastructure.AppPaths.DownloadDirectory;
 
+    /// <summary>是否在资源管理器右键「发送到」菜单添加「OHelper 发送到手机」（默认关闭，需用户手动开启）。</summary>
+    public bool EnableSendToMenu { get; set; }
+
     /// <summary>历史配置字段：传输已固定串行，只保留字段兼容旧 settings.json。</summary>
     public int MaxConcurrentTransfers { get; set; } = 1;
 

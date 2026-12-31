@@ -217,6 +217,12 @@
                                     Command="{Binding OpenDownloadFolderCommand}" />
                         </Grid>
 
+                        <CheckBox Content="右键「发送到」菜单显示「OHelper 发送到手机」"
+                                  Style="{StaticResource Toggle}"
+                                  IsChecked="{Binding EnableSendToMenu, Mode=TwoWay}" Margin="0,0,0,6" />
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                   Text="默认关闭。开启后，在资源管理器里右键文件或文件夹 → 发送到 → OHelper 发送到手机，即可发给已连接的手机；关闭后自动移除该菜单项。" />
+
                         <CheckBox Content="允许局域网内其它设备访问（功能已停用）"
                                   Style="{StaticResource Toggle}" IsEnabled="False"
                                   IsChecked="{Binding AllowLanAccess, Mode=TwoWay}" Margin="0,0,0,6" />

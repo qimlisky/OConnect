@@ -449,6 +449,30 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         set => Save(s => s.DownloadFolder = NormalizeFolder(value, s.DownloadFolder));
     }
 
+    public bool EnableSendToMenu
+    {
+        get => S.EnableSendToMenu;
+        set
+        {
+            if (S.EnableSendToMenu == value)
+            {
+                return;
+            }
+
+            try
+            {
+                SendToMenuService.Sync(value, Environment.ProcessPath, _host.Log);
+                Save(s => s.EnableSendToMenu = value);
+            }
+            catch (Exception ex)
+            {
+                _host.Log.Exception("Settings", ex, "更新右键发送到菜单失败");
+            }
+
+            OnPropertyChanged(nameof(EnableSendToMenu));
+        }
+    }
+
     /// <summary>
     /// 局域网 HTTP（47600）没有身份校验，是本程序唯一「任何人都能读写」的入口。
     /// 功能目前整体停用（<see cref="OHelper.Core.Net.LanLinkService.FeatureEnabled"/> 为 false）：
