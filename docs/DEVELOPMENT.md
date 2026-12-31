@@ -66,16 +66,16 @@ docs-private/                本地私有改动笔记（被 .gitignore 忽略，
 
 ## 4. 构建与运行
 
-需要 **.NET 10 SDK**。用 Visual Studio 2022 17.14+ 打开 `OHelper.Wpf.sln`，或：
+需要 **.NET 10 SDK**。用 Visual Studio 2026 18.0+ 打开 `OHelper.Wpf.sln`（`net10.0` 需要 Visual Studio 18.0+），或使用 dotnet CLI：
 
 ```powershell
 dotnet build .\OHelper.Wpf.sln -c Release
 ```
 
-- **运行目录**：`src\OHelper.Wpf\bin\Release\net10.0-windows\`（其中包含 `data\`、`tools\`、`third_party\` 等）。只编 `OHelper.Core` 只会更新 `src\OHelper.Core\bin\...`，**不会**更新运行目录；要让改动生效必须编整个 `OHelper.Wpf.sln` 的 Release 配置。Debug 只输出到 `bin\Debug\...`，用于临时调试，不是日常运行目录。
+- **运行目录**：`src\OHelper.Wpf\bin\Release\net10.0-windows\`（其中包含 `data\`、`tools\`、`third_party\` 等）。只编 `OHelper.Core` 只会更新 `src\OHelper.Core\bin\...`，**不会**更新运行目录；要让改动生效，必须构建或发布 `OHelper.Wpf` 项目（它会通过 `ProjectReference` 连带构建 Core），也可以直接构建整个 `OHelper.Wpf.sln` 的 Release 配置。Debug 只输出到 `bin\Debug\...`，用于临时调试，不是日常运行目录。
 - 编之前先把 OHelper 完全退出，否则 DLL 被占用，复制阶段失败（`PRI210 / 0x800704c8`）。
 - 启动后看日志里的 `[App] Core DLL：… | 时间 | 版本`：时间不是本次构建时间，说明跑的还是旧 DLL。
-- **Windows SDK 投影程序集**：`OHelper.Wpf.csproj` 通过 `HintPath` 直接引用 NuGet 缓存中的 `Microsoft.Windows.SDK.NET.Ref 10.0.19041.87`（`Microsoft.Windows.SDK.NET.dll`、`WinRT.Runtime.dll`），不是 `PackageReference`，`dotnet restore` 不会自动拉取。新机器首次构建前要先把它解压到 `%USERPROFILE%\.nuget\packages\microsoft.windows.sdk.net.ref\10.0.19041.87\`（需包含 `lib\net9.0\` 下的两个 dll）；`release.yml` 的“准备原生依赖”步骤会自动处理这件事。缺了会先报 MSB3245 警告，随后因找不到 WinRT 类型而编译失败。
+- **Windows SDK 投影程序集**：`OHelper.Wpf.csproj` 通过 `HintPath` 直接引用 NuGet 缓存中的 `Microsoft.Windows.SDK.NET.Ref 10.0.19041.87`（`Microsoft.Windows.SDK.NET.dll`、`WinRT.Runtime.dll`），不是 `PackageReference`，`dotnet restore` 不会自动拉取。新机器首次构建前要先把它解压到全局 NuGet 缓存的 `microsoft.windows.sdk.net.ref\10.0.19041.87\` 目录（需包含 `lib\net9.0\` 下的两个 dll）。可用 `dotnet nuget locals global-packages --list` 确认实际缓存目录，也可通过 MSBuild 属性 `WindowsSdkNetRefDir` 指向包含这两个 DLL 的其他目录；`release.yml` 的“准备原生依赖”步骤会自动处理默认缓存目录。缺了会先报 MSB3245 警告，随后因找不到 WinRT 类型而编译失败。
 - **scrcpy**：不在仓库内。`OHelper.Wpf.csproj` 在 `..\..\..\tools\scrcpy\scrcpy.exe` 存在时把它复制到输出目录 `tools\scrcpy\`（本机路径 `D:\Oppo-Connect\tools\scrcpy`）。缺失不会导致编译失败，但依赖 scrcpy 的设备/应用投屏功能不可用；新机器需自行准备。
 - `third_party\ffmpeg` 与 `third_party\libheif` 不进库，缺了不报编译错、只在运行时报加载失败
   （恢复办法见 [`../third_party/README.md`](../third_party/README.md)）。
@@ -138,7 +138,7 @@ Release 附件包括：
   - 私有实例字段：`_camelCase`（沿用 `_log`、`_settings`、`_gate` 等现有写法）
   - 异步方法加 `Async` 后缀（事件处理器除外）
   - 接口以 `I` 开头；泛型参数以 `T` 开头
-- 保持现有文件组织：一个文件一个主要类型；文件名与公开类型一致；命名空间与目录对应；沿用文件级命名空间写法。存量例外：`Earbuds/Support/AppMeta.cs` 同时放了 `AppMeta` 与耳机模块用的 `AppPaths` 包装，暂不拆；新类型仍须遵守本条。
+- 保持现有文件组织：一个文件一个主要类型；文件名与公开类型一致；命名空间与目录对应；沿用文件级命名空间写法。存量例外：`Earbuds/Support/AppMeta.cs` 同时放了 `AppMeta` 与耳机模块用的 `AppPaths` 包装，暂不拆；耳机模块下次大改时一并评估拆分。新类型仍须遵守本条。
 - `var` 在右侧类型明显或能推断时使用；复杂泛型、初始化类型不明确或需要强调语义时写完整类型。不要为“少写类型”牺牲可读性，也不要机械地把所有 `var` 改回去。
 - 能用只读/不可变就不要暴露可变集合；集合属性优先只读视图（`IReadOnlyList<T>` / `IReadOnlyCollection<T>`），绑定集合（`ObservableCollection<T>`）除外。
 - 注释写“为什么”和约束，不写“做了什么”；公开的服务、事件、非显然接口至少写一段 XML 文档说明用途和线程约定。不要用注释掉的死代码。
@@ -149,10 +149,12 @@ Release 附件包括：
 - 所有可等待操作使用 `async/await`；Core 等不依赖 UI 上下文的代码对内层 `await` 使用 `ConfigureAwait(false)`，WPF 界面层需要回到 UI 时不要加。
 - 禁止在 UI 线程上调用 `.Result`、`.Wait()`、`Task.Run(...)` 后原地 `.Result`；禁止 `async void`，唯一例外是 WPF 事件处理器（关键路径应自行捕获预期异常，漏出的由 `StabilityGuard` 限流兜底）。
 - **同步等待的边界**：存量后台协议线程的特例保留（如 `RedmiSession` 已改为有界等待后 `GetAwaiter().GetResult()`），不再扩大；新代码一律 `await`，不要新增 `.Result` / `.Wait()`。仅启动/退出收尾等确实无法改成异步的路径允许同步等待，但必须确认不在 UI 线程、设置短超时并写明注释原因。
+- **不等待结果的异步任务**（`_ = XxxAsync()` 等未 `await` 的 Task）：方法内部必须捕获全部异常并处理（写日志，必要时给出用户可见失败提示），不能让它只落到 `UnobservedTaskException` 静默丢失；`Task.Run` 常驻循环同样要自己兜底。只有确实不需要等待结果时才用 `_ =`，能用 `await` 就不要丢弃任务。
 - 异步方法只要有可取消操作就透传 `CancellationToken`；超时用 `CancellationTokenSource.CancelAfter` 或调用方链式取消，不要用裸露的 `Thread.Sleep` 阻塞线程（后台线程轮询可用带取消的等待，启动/退出同步收尾除外）。
 - 后台线程不能直接修改绑定到 UI 的集合/属性；统一回 UI 线程（项目已有 `UiThread` 一类帮助类，沿用不要另造一套）。
 - 共享可变状态必须加锁或限制在单线程访问；持有 `lock` 时绝不 `await`、不调用外部回调、不做长 IO。需要跨 await 互斥时用 `SemaphoreSlim` 等异步友好的锁，注意 finally 释放。
-- 所有 `IDisposable` / `IAsyncDisposable` 资源用 `using` / `await using` 释放：`HttpResponseMessage`、流、`CancellationTokenSource`、`Process`、定时器、事件订阅。长期存活对象的事件订阅要在关闭/销毁时退订，避免泄漏。
+- 短期 `IDisposable` / `IAsyncDisposable` 资源用 `using` / `await using` 释放；长期存活对象由明确的所有者在关闭或销毁时调用 `Dispose` / `DisposeAsync`。`HttpResponseMessage`、流、`CancellationTokenSource`、`Process`、定时器等都要确保被释放。
+- 长期存活对象的事件订阅要在关闭/销毁时退订，避免泄漏。
 - 不随手起后台线程/定时器；确需常驻任务要能被取消/停止，并在退出时等待收尾。
 - 对外公开的类如果只在特定线程访问，要在类注释里写清线程约定（例如“属性只在 UI 线程改动”）。
 
@@ -163,11 +165,11 @@ Release 附件包括：
 - 不把异常堆栈直接展示给用户；界面提示写“发生了什么 + 用户能做什么”，详细异常写日志。
 - 预期内的回退（例如目录不可写换备用目录、配置缺失用默认值）要记录原因，不能静默假装正常。
 - 重试只做有界重试，并打印每次重试原因；不要写无限重试或“失败后立刻死循环重试”。
-- 退出/关闭路径要尽量吞掉清理阶段的非致命异常，保证主流程退出；启动路径若异常必须落到日志和用户可见提示，不能“点了没反应”。
+- 退出/关闭路径可捕获清理阶段的预期内非致命异常，保证主流程退出，但应记录日志，且不能覆盖主流程异常；启动路径若异常必须落到日志和用户可见提示，不能“点了没反应”。
 
 ### 7.4 文件、路径与配置
 
-- 内部路径统一通过 `OHelper.Core.Infrastructure.AppPaths` 解析；耳机模块使用 `OHelper.Wpf.Earbuds.AppPaths`（定义在 `Earbuds/Support/AppMeta.cs`，只包一层 Core 的 `AppPaths`，属于存量例外，不要在其他地方再造第三套）。用户设置的下载/共享目录允许任意合法路径，但读取和写入前先规范化（`Path.GetFullPath`）并处理目录不存在。
+- 内部路径统一通过 `OHelper.Core.Infrastructure.AppPaths` 解析；耳机模块使用 `OHelper.Wpf.Earbuds.AppPaths`（定义在 `Earbuds/Support/AppMeta.cs`，只包一层 Core 的 `AppPaths`）。耳机模块是从独立应用 TwsController/VivoPodsCC 移植过来的，保留了独立配置文件名和旧路径迁移逻辑，因此暂时算存量例外，不要在其他地方再造第三套。**重新审视时机**：耳机模块下次大改或独立配置格式升级时，评估把它的路径/日志统一到 Core 的 `AppPaths`，或者明确拆成准独立模块并写清自己的路径边界。用户设置的下载/共享目录允许任意合法路径，但读取和写入前先规范化（`Path.GetFullPath`）并处理目录不存在。
 - 远程文件名、剪贴板内容、命令行参数、更新清单等外来输入不可信：去掉路径分隔符/盘符/`..`，过滤 Windows 保留名（CON、PRN、AUX、NUL、COM1…），拒绝越出目标根目录的路径。
 - 默认不覆盖用户文件，生成唯一文件名（例如追加序号）；配置、缓存、迁移和自更新等程序自己管理的文件允许原子替换；自更新只在程序安装目录内替换文件，绝不碰 `data`。
 - 配置、索引等小文件写盘走现有 `AtomicFile` 或“同目录临时文件 + 替换”，避免写到一半损坏；写失败要保留旧文件。
@@ -185,7 +187,7 @@ Release 附件包括：
 ### 7.6 命令行模式
 
 - 解析参数要支持引号、中文路径、相对路径（转绝对路径）、文件与目录；目录按功能约定展开（如 `--send` 只展开一层，不递归）。
-- 错误优先写父进程 `stderr` 并返回非零退出码；没有控制台（例如资源管理器右键）时才退回图形提示。约定：成功 `0`，运行失败 `1`，参数/输入无效 `2`。
+- 错误优先写入进程自身的标准错误流（`stderr`，可由父进程读取或重定向）并返回非零退出码；没有控制台（例如资源管理器右键）时才退回图形提示。约定：成功 `0`，运行失败 `1`，参数/输入无效 `2`。
 - 部分输入有效、部分无效时要明确列出被跳过的路径，不能静默忽略。
 
 ---
@@ -196,7 +198,7 @@ Release 附件包括：
 - 颜色/画刷、字号、圆角继续遵守第 3 节设计系统；常规文本优先使用文字样式，局部整数 `FontSize` 只能使用已登记值，不要新增零碎字号、写死颜色或临时圆角。
 - 沿用现有 MVVM 结构：ViewModel 用项目已有 `ObservableObject` / 属性变更通知，不在 ViewModel 里直接引用具体控件；确实需要操作控件时通过命令/事件交给 View。
 - 长耗时操作（连接、列目录、上传下载、更新）不阻塞 UI，显示进行中/失败状态；回调/事件回到 UI 线程再改绑定集合。
-- 常规界面提示统一用自绘 `ConfirmWindow`，不要新增 Win32 `MessageBox`；仅命令行无主窗口场景可使用系统提示作为兜底。
+- 常规界面提示统一用自绘 `ConfirmWindow`，不要新增 Win32 `MessageBox`；仅命令行无主窗口场景可使用系统提示作为兜底。错误/警告提示用不同图标区分：错误 `\uE783`、警告 `\uE7BA`（通过 `glyph` 参数传入）。
 - 界面文案使用中文、简短直接；按钮文案写动作（如“删除”“发送”），开关写状态；普通用户页面避免异常类型/协议术语，诊断/排障页面可显示必要的端口和错误原因。
 - 新增设置项放在对应分区的合理位置，默认值保守；绑定属性在 ViewModel 中负责保存并处理失败回滚。
 - 功能开关默认保守，一般默认关闭；用户明确要求的默认行为、已有行为迁移和本地配置开关除外。开启失败要回滚开关和已执行的部分操作，并记录日志。
@@ -206,7 +208,7 @@ Release 附件包括：
 
 ## 9. 传输、队列与通知
 
-- 文件传输固定串行，同一时间只跑一个任务，不要恢复并发；队列按顺序执行，单个任务失败不能带崩后续任务，后面的任务要继续跑。
+- 文件传输固定串行，同一时间只跑一个任务，不要恢复并发：官方文件队列本身就是同一方向串行（`asyncQueueMax: 1`），实测并发发送两个文件时手机会话/状态互相冲突，第二条上传会回连超时；任务之间还要留约 1200ms 让手机释放上一轮 OShare 上传会话。队列按顺序执行，单个任务失败不能带崩后续任务，后面的任务要继续跑。
 - 自动重试只用于“尚未开始传字节”的连接未建立、回连超时等可恢复错误；已开始传字节、用户取消、手机拒绝、本地文件错误不自动重试。
 - 每个传输任务要有独立状态和错误信息；失败后释放锁/会话资源，再启动下一个任务；队列操作要考虑重复点击、删除运行中任务、退出取消等边界。
 - 原生 Windows Toast 与自绘通知是两条通道；排查或修改通知前先确认当前走哪条路，不要混改。
@@ -241,4 +243,4 @@ Release 附件包括：
 - 未编译、未真机验证的改动必须如实说明，不要写成“已修好”或“已验证”。
 - 交接说明写清楚改了哪些文件、改了什么、需要重点验证什么。
 - 改动涉及新文件/新设置/新外部写入时，对照本文件第 7～11 节逐项检查是否漏了文档或许可记录。
-- **可重复静态检查**：仓库根目录执行 `pwsh -File .\tests\Check-Conventions.ps1`。脚本不编译、不启动程序，检查非事件 `async void`、常规界面 `MessageBox`、同步 `.Result` / `.Wait()` / `GetAwaiter().GetResult()`、零碎字号、写死画刷、非标准控件圆角和双主题键名；同步等待的存量基线以“文件 + 原语句”形式列在脚本里，只拦新增。自动检查只覆盖可静态判断的规则，不替代人工审查，也不等于编译、单元测试或真机验证；新增可自动判断的约定时同步补进脚本。
+- **可重复静态检查**：仓库根目录执行 `pwsh -File .\tests\Check-Conventions.ps1`。脚本不编译、不启动程序，按当前实现检查疑似非事件 `async void`（按方法名启发式判断）、常规界面 `MessageBox`、同步 `.Result` / `.Wait()` / `GetAwaiter().GetResult()`、小数字号、部分写死画刷、指定非标准控件圆角（5 / 7 / 9 / 11 / 12 / 14）和双主题键名；同步等待的存量基线以“文件 + 原语句”形式列在脚本里，只拦新增。自动检查只覆盖脚本明确实现的文本规则，存在命名判断和规则覆盖边界，不替代人工审查，也不等于编译、单元测试或真机验证；新增可自动判断的约定时同步补进脚本，并同步更新这里的检查范围。

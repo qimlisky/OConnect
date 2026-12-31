@@ -1,7 +1,7 @@
-# OPPO手机互联
+# OHelper（WPF 版）
 
 在 Windows 上跟 OPPO / 一加 / realme 手机互传文件、同步通知与剪贴板、投屏、看耳机电量并且控制——
-界面用 **WPF / .NET 10** 。  
+界面用 **WPF / .NET 10** 从零搭出来。  
 手机不多，OS 16.0.7亲测能用  
 
 ### 使用此软件时需要在自己信任的局域网内使用，请不要在公共网络上使用此软件（必读）   
@@ -19,16 +19,15 @@
 
 ---
 
-### 使用方法  
-从release下载，或使用加速链接下载，解压到合适位置，双击运行。  
-如果显示需要安装.NET10的可前往[官方下载页](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0/runtime)，点击**运行桌面应用**下面的下载，或者[快捷下载](https://dotnet.microsoft.com/zh-cn/download/dotnet/thank-you/runtime-desktop-10.0.16-windows-x64-installer)(10.0.16,不是最新版本)
+使用方法，解压到合适位置，双击运行。  
+如果显示需要安装.NET10的可前往[官方下载页](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0/runtime)，点击**运行桌面应用**下面的下载，或者[快捷下载](https://dotnet.microsoft.com/zh-cn/download/dotnet/thank-you/runtime-desktop-10.0.16-windows-x64-installer)(10.0.16不是最新版本)
 
 - 技术栈：.NET 10 / WPF / C#
 - 目标系统：Windows 10 2004+（推荐 Windows 11）
 - 当前形态：可运行的测试版，主要页面已接真实数据，少数功能仍在补（见 [`docs/已知限制.md`](docs/已知限制.md)）
 - 界面：简体中文，默认浅色，窗口 960×640，左侧导航可收起
 
-要说点吧，可能就是没那么臃肿，占运行内存小，想要什么可以向AI许愿  
+要说有点吧，可能就是没那么臃肿，占运行内存小，像要什么可以向AI许愿  
 这个软件可能还有很多问题，慢慢修吧  
 平时随缘看github  
 arm64版本还没优化，等有人提了再说吧
@@ -52,16 +51,16 @@ arm64版本还没优化，等有人提了再说吧
 
 ---
 
-## 从源码编译
+## 快速开始
 
-需要 **.NET 10 SDK**。用 Visual Studio 2022 17.14+ 打开 `OHelper.Wpf.sln` 等待vs处理完直接编译即可  
-或  
+需要 **.NET 10 SDK**。用 Visual Studio 2026 18.0+ 打开 `OHelper.Wpf.sln` 直接 F5 即可（`net10.0` 需要 Visual Studio 18.0+）。
+
 ```powershell
 dotnet build .\OHelper.Wpf.sln -c Debug
 ```
 
 **原生依赖要先就位**（不进版本库，见 `.gitignore`）：
-下载这些  
+
 - `third_party\ffmpeg\bin\x64\*.dll`（约 132 MB）—— 投屏用，说明见 [`third_party/ffmpeg/NOTICE.md`](third_party/ffmpeg/NOTICE.md)
 - `third_party\libheif\win-x64\libheif.dll`（约 12 MB）—— HEIC / HEIF / AVIF 预览用，说明见 [`third_party/libheif/NOTICE.md`](third_party/libheif/NOTICE.md)
 
