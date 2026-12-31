@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using OHelper.Core.Media;
 using OHelper.Wpf.Earbuds;
+using OHelper.Wpf.Hosting;
 
 namespace OHelper.Wpf.Views;
 
@@ -255,11 +256,12 @@ public partial class PreviewWindow : Window
 
             InfoText.Text = "这个类型不能内嵌预览，请下载查看。";
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             if (generation == _loadGeneration)
             {
                 InfoText.Text = "预览失败，请下载查看";
+                AppHost.Current?.Log.Exception("Preview", ex, "预览加载失败");
             }
             else
             {

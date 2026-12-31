@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
+using OHelper.Core.Infrastructure;
 
 namespace OHelper.Wpf.Hosting;
 
@@ -205,7 +206,7 @@ internal static class WindowsToastNotice
             var path = Path.Combine(dir, $"toast-{hash}.png");
             if (!File.Exists(path))
             {
-                OHelper.Core.Infrastructure.AtomicFile.WriteAllBytes(path, iconBytes);
+                AtomicFile.WriteAllBytes(path, iconBytes);
             }
 
             return path;

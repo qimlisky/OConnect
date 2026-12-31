@@ -118,7 +118,8 @@ public static class StabilityGuard
             ConfirmWindow.Info(
                 "OHelper",
                 "这一步操作出错了，已经记进日志。\n\n" + exception.Message
-                + "\n\n如果反复出现，先把日志发出来再继续操作。");
+                + "\n\n如果反复出现，先把日志发出来再继续操作。",
+                glyph: "\uE783");
         }
         catch
         {

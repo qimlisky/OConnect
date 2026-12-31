@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows.Media;
+using OHelper.Core.Infrastructure;
 
 namespace OHelper.Wpf.Themes;
 
@@ -64,7 +65,7 @@ public static class AccentSettings
         Current = ToHex(color);
         try
         {
-            OHelper.Core.Infrastructure.AtomicFile.WriteAllText(
+            AtomicFile.WriteAllText(
                 FilePath,
                 JsonSerializer.Serialize(new State { AccentColor = Current }, JsonOptions));
         }

@@ -213,7 +213,8 @@ public partial class App : Application
             ConfirmWindow.Info(
                 "OHelper",
                 "启动失败：" + ex.Message
-                + "\n\n可以先把 data\\config\\settings.json 改名后重启，排除配置损坏。");
+                + "\n\n可以先把 data\\config\\settings.json 改名后重启，排除配置损坏。",
+                glyph: "\uE783");
             Shutdown();
             return;
         }
@@ -281,7 +282,8 @@ public partial class App : Application
             ConfirmWindow.Info(
                 "OHelper",
                 "连接服务没能启动：" + ex.Message
-                + "\n\n程序可以继续用，但手机可能连不上。看日志 [App] / [LanLink] 的报错。");
+                + "\n\n程序可以继续用，但手机可能连不上。看日志 [App] / [LanLink] 的报错。",
+                glyph: "\uE7BA");
         }
 
         // 右下角拖放热点（移植 WinUI 的 DragHotspotWatcher + 投放窗）：
