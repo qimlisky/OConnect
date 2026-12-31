@@ -1,4 +1,4 @@
-OConnect
+OHelper
 Copyright (C) 2026 qimlisky
 
 本程序是自由软件：你可以依照 GNU Affero General Public License 第 3 版
@@ -11,20 +11,20 @@ Copyright (C) 2026 qimlisky
 
 1. 界面图标 —— Arke（AGPL-3.0-only）
 ------------------------------------------------------------------------
-- 文件：src/OConnect.Wpf/Themes/ArkeIcons.xaml
+- 文件：src/OHelper.Wpf/Themes/ArkeIcons.xaml
 - 来源：Arke（https://github.com/Koimsurai/Arke）
   Copyright (C) 2026 Koimsurai
   以 GNU Affero General Public License v3.0 only 发布。
 - 修改说明：由 crates/ui/assets/icons/*.svg 原样转换为 WPF 几何路径
   （16x16 网格、描边 1.3、圆头圆角，颜色由 Stroke 控制）。
-- src/OConnect.Wpf/Themes/ArkeIconsExtra.xaml 中的补充图标为本项目自制，
+- src/OHelper.Wpf/Themes/ArkeIconsExtra.xaml 中的补充图标为本项目自制，
   不属于 Arke。
 - 调色板（Themes/Palette.Light.xaml、Palette.Dark.xaml）与尺寸刻度参考了
   Arke 的 crates/ui/src/theme.rs。
 
 2. 耳机设备层（Earbuds）
 ------------------------------------------------------------------------
-- src/OConnect.Wpf/Earbuds/ 的设备层移植自同作者的 TwsController（GPL-3.0），
+- src/OHelper.Wpf/Earbuds/ 的设备层移植自同作者的 TwsController（GPL-3.0），
   这部分及其衍生作品按 GPL-3.0 分发。
 - 小米 / Redmi 协议部分参考 MiBudsController（作者 FallenLeeeee，MIT），
   已保留其版权与许可声明。

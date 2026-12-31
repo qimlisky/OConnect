@@ -1,6 +1,6 @@
 # Arke 界面图标（第三方资源）
 
-`src/OConnect.Wpf/Themes/ArkeIcons.xaml` 里的几何路径，来自 **Arke** 的界面图标：
+`src/OHelper.Wpf/Themes/ArkeIcons.xaml` 里的几何路径，来自 **Arke** 的界面图标：
 
 - 项目：https://github.com/Koimsurai/Arke
 - 作者：Koimsurai

@@ -8,9 +8,9 @@
 
 ## 1. 分层
 
-- **`src/OConnect.Core`**：连接、协议、投屏、文件、剪贴板、设备发现等逻辑层。
+- **`src/OHelper.Core`**：连接、协议、投屏、文件、剪贴板、设备发现等逻辑层。
   改 Core 时注意对外公开的类型与默认值。
-- **`src/OConnect.Wpf`**：只做界面与交互（页面、浮窗、托盘、主题、样式）。
+- **`src/OHelper.Wpf`**：只做界面与交互（页面、浮窗、托盘、主题、样式）。
   原则上**不在界面层写协议**：需要新能力先在 Core 里加方法，再在 `Hosting/` 装配给页面用。
 
 ---
@@ -18,7 +18,7 @@
 ## 2. 目录
 
 ```
-src/OConnect.Wpf/
+src/OHelper.Wpf/
   App.xaml(.cs)              资源字典合并 + 启动
   Shell/ShellWindow.xaml     主窗口：自绘标题栏 + 左侧导航 + 内容区
   Themes/
@@ -36,7 +36,7 @@ src/OConnect.Wpf/
   Hosting/                   Core 服务装配、托盘、命令与值转换
   Interop/                   DWM 圆角、深色标题栏、全屏检测等系统互操作
   Assets/                    图标与耳机产品图
-src/OConnect.Core/           逻辑层（Net / Transfer / Cast / Devices / Discovery / Media …）
+src/OHelper.Core/           逻辑层（Net / Transfer / Cast / Devices / Discovery / Media …）
 third_party/                 FFmpeg 与 libheif 原生 dll（不进库，见其 README）
 docs/                        开发约定、排障手册、文件页说明、已知限制
 ```
@@ -60,16 +60,16 @@ docs/                        开发约定、排障手册、文件页说明、已
 
 ## 4. 构建与运行
 
-需要 **.NET 10 SDK**。用 Visual Studio 2022 17.14+ 打开 `OConnect.Wpf.sln` 直接 F5，或：
+需要 **.NET 10 SDK**。用 Visual Studio 2022 17.14+ 打开 `OHelper.Wpf.sln` 直接 F5，或：
 
 ```powershell
-dotnet build .\OConnect.Wpf.sln -c Debug
+dotnet build .\OHelper.Wpf.sln -c Debug
 ```
 
 踩过的坑：
 
-- 只编 `OConnect.Core` **不会**更新运行目录；要让改动生效必须编 `OConnect.Wpf.sln`（Release x64）。
-- 编之前先把 OConnect 完全退出，否则 DLL 被占用，复制阶段失败（`PRI210 / 0x800704c8`）。
+- 只编 `OHelper.Core` **不会**更新运行目录；要让改动生效必须编 `OHelper.Wpf.sln`（Release x64）。
+- 编之前先把 OHelper 完全退出，否则 DLL 被占用，复制阶段失败（`PRI210 / 0x800704c8`）。
 - 启动后看日志里的 `[App] Core DLL：… | 时间 | 版本`：时间不是本次构建时间，说明跑的还是旧 DLL。
 - `third_party\ffmpeg` 与 `third_party\libheif` 不进库，缺了不报编译错、只在运行时报加载失败
   （恢复办法见 [`../third_party/README.md`](../third_party/README.md)）。
@@ -78,7 +78,7 @@ dotnet build .\OConnect.Wpf.sln -c Debug
 
 ## 5. 耳机（Earbuds）
 
-快捷面板里的「耳机」格来自耳机设备层，目录与协议见 `src/OConnect.Wpf/Earbuds/README.md`。
+快捷面板里的「耳机」格来自耳机设备层，目录与协议见 `src/OHelper.Wpf/Earbuds/README.md`。
 面板由主窗口标题栏按钮或快捷面板打开。
 
 ---
@@ -86,13 +86,13 @@ dotnet build .\OConnect.Wpf.sln -c Debug
 ## 6. 版本号与发布
 
 版本号只写在一处：仓库根 `Directory.Build.props` 的 `<Version>`（SemVer：`MAJOR.MINOR.PATCH`）。
-`OConnect.Wpf` 与 `OConnect.Core` 都继承它，程序集版本为 `X.Y.Z.0`，设置页关于里显示 `X.Y.Z`。
+`OHelper.Wpf` 与 `OHelper.Core` 都继承它，程序集版本为 `X.Y.Z.0`，设置页关于里显示 `X.Y.Z`。
 
 **GitHub Actions**（`.github/workflows/release.yml`，仅此一个，手动触发）：
 
 | 工作流 | 触发 | 做什么 |
 | --- | --- | --- |
-| `release.yml` | 手动（Actions → Release → Run workflow，选递增类型） | 按上次 `v*` 标签（没有则按 `Directory.Build.props`）计算新版本号 → 改写 `Directory.Build.props` → 下载 FFmpeg / libheif 原生 dll → `dotnet publish`（Release，win-x64）编译打包 → 打 `vX.Y.Z` 标签并推送 → 创建 GitHub Release 附 `OConnect-vX.Y.Z-win-x64.zip` |
+| `release.yml` | 手动（Actions → Release → Run workflow，选递增类型） | 按上次 `v*` 标签（没有则按 `Directory.Build.props`）计算新版本号 → 改写 `Directory.Build.props` → 下载 FFmpeg / libheif 原生 dll → `dotnet publish`（Release，win-x64）编译打包 → 打 `vX.Y.Z` 标签并推送 → 创建 GitHub Release 附 `OHelper-vX.Y.Z-win-x64.zip` |
 
 编译失败时不会提交版本号、不会打标签，也不会发布 Release。
 
