@@ -95,7 +95,7 @@ dotnet build .\OHelper.Wpf.sln -c Release
 版本号只写在一处：仓库根 `Directory.Build.props` 的 `<Version>`（SemVer：`MAJOR.MINOR.PATCH`）。
 `OHelper.Wpf` 与 `OHelper.Core` 都继承它，程序集版本为 `X.Y.Z.0`，设置页关于里显示 `X.Y.Z`。
 
-发布只走 `.github/workflows/release.yml`（手动触发）：Actions → Release → Run workflow，选择递增类型。流程为：按最近一个 `v*` 标签（没有则按 `Directory.Build.props`）计算新版本号 → 改写 `Directory.Build.props` → 下载 FFmpeg / libheif 原生 dll，并把 `Microsoft.Windows.SDK.NET.Ref` 解压进 NuGet 缓存 → `dotnet publish`（Release，win-x64，框架依赖）→ 在 `dist/` 生成发布物 → 提交版本号、打 `vX.Y.Z` 标签并推送 → 创建 GitHub Release。
+发布只走 `.github/workflows/release.yml`（手动触发）：Actions → Release → Run workflow，选择递增类型。流程为：按最近一个 `v*` 标签（没有则按 `Directory.Build.props`）计算新版本号 → 改写 `Directory.Build.props` → 下载 FFmpeg / libheif 原生 dll，并把 `Microsoft.Windows.SDK.NET.Ref` 解压进 NuGet 缓存 → `dotnet publish`（Release，win-x64，框架依赖）→ 在 `dist/` 生成发布物 → 提交版本号、打 `vX.Y.Z` 标签并推送 → 使用 `docs/更新日志.md` 作为说明创建 GitHub Release → 清空 `docs/更新日志.md` 并提交推送到触发分支，开始累积下一版本的更新条目。
 
 Release 附件包括：
 
@@ -121,7 +121,7 @@ Release 附件包括：
 - 下载/检查上一版本 manifest 的步骤要正确设置退出码，不能把“上一版没有 manifest，只发完整包和 `update.json`”误判为任务失败。
 - **标签已推送但创建 Release 失败**：工作流没有回滚步骤，标签和版本提交已经留在远端，直接重跑会以这个新标签为基准再升一版。先修复失败原因，再为现有标签手动创建 Release 并补齐附件；或者删除该标签、回退版本提交后重新 Run workflow。
 - FFmpeg 等原生依赖在工作流中固定下载地址与版本，避免上游变动导致构建不可复现。
-- `docs/更新日志.md` 只写面向用户的更新条目，不要写维护说明。
+- `docs/更新日志.md` 只写面向用户的更新条目，不要写维护说明；每次创建 Release 后工作流会自动清空它并提交到触发分支，之后提交到 `develop` 的新改动继续写进该文件，直到下一次版本更新。
 
 ---
 
