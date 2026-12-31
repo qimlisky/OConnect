@@ -71,7 +71,7 @@ internal static class WindowsToastNotice
     /// 入队一条 Toast。返回 false 表示通道当前不可用（调用方应立刻退回其他通道）；
     /// 入队后后台发送失败则通过 <paramref name="onFailed"/> 通知调用方兜底。
     /// </summary>
-    public static bool Show(string title, string body, byte[]? iconBytes, Action? onFailed = null)
+    public static bool Show(string title, string body, byte[]? iconBytes, bool sound, Action? onFailed = null)
     {
         if (!IsAvailable)
         {
@@ -86,7 +86,7 @@ internal static class WindowsToastNotice
                 var failed = false;
                 try
                 {
-                    ShowCore(title, body, iconBytes);
+                    ShowCore(title, body, iconBytes, sound);
                 }
                 catch (Exception ex)
                 {
@@ -116,9 +116,9 @@ internal static class WindowsToastNotice
         }
     }
 
-    private static void ShowCore(string title, string body, byte[]? iconBytes)
+    private static void ShowCore(string title, string body, byte[]? iconBytes, bool sound)
     {
-        var xml = BuildToastXml(title, body, iconBytes);
+        var xml = BuildToastXml(title, body, iconBytes, sound);
         var doc = new XmlDocument();
         doc.LoadXml(xml);
         var toast = new ToastNotification(doc);
@@ -153,7 +153,7 @@ internal static class WindowsToastNotice
         }
     }
 
-    private static string BuildToastXml(string title, string body, byte[]? iconBytes)
+    private static string BuildToastXml(string title, string body, byte[]? iconBytes, bool sound)
     {
         var xml = new StringBuilder();
         xml.Append("<toast><visual><binding template=\"ToastGeneric\">");
@@ -172,9 +172,16 @@ internal static class WindowsToastNotice
         }
 
         xml.Append("</binding></visual>");
-        // 提示音由 AppHost 的 NoticeChime 统一播（和自绘浮层同一条声音路径），
-        // Toast 自己静音，避免双响。
-        xml.Append("<audio silent=\"true\"/>");
+        // 系统通知的声音交给 Windows 原生通知音，跟随系统声音方案/勿扰；
+        // 关闭提示音或音量为 0 时显式静音，避免再由 AppHost 播放自带 chime 造成双响。
+        if (sound)
+        {
+            xml.Append("<audio src=\"ms-winsoundevent:Notification.Default\" loop=\"false\"/>");
+        }
+        else
+        {
+            xml.Append("<audio silent=\"true\"/>");
+        }
         xml.Append("</toast>");
         return xml.ToString();
     }

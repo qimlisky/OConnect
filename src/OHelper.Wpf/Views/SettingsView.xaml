@@ -422,7 +422,7 @@
                         </Expander>
 
                         <!-- 提示音 -->
-                        <CheckBox Content="通知响一声提示音（自带 chime，不依赖系统声音方案）" Style="{StaticResource Toggle}"
+                        <CheckBox Content="通知响一声提示音" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding NoticeSound, Mode=TwoWay}" Margin="0,12,0,0" />
 
                         <Grid Margin="0,8,0,6" IsEnabled="{Binding NoticeSound}">
@@ -443,7 +443,7 @@
                         </Grid>
 
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                   Text="提示音是程序自带的一小段两声轻叮，不读 Windows 声音方案，所以在系统里把「通知」设成「无」也照样响。音量只影响这声提示音，不动系统音量；拉到 0 就是静音（开关本身保持打开）。拖动滑杆松手后会按新音量试听一声。" />
+                                   Text="系统通知（Windows Toast）使用 Windows 原生通知提示音，跟随系统声音方案和勿扰；自绘浮层使用程序自带的一声轻叮。音量滑杆只调自带的轻叮，拉到 0 时系统通知也会静音；试听始终播放自带轻叮。" />
 
                         <TextBlock Text="连接之前的存量通知（手机连上时整份推来的那批）"
                                    Style="{StaticResource SettingLabel}" Margin="0,0,0,4" />
