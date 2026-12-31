@@ -225,7 +225,7 @@ public partial class App : Application
         // 系统通知这条路走托盘气泡：**不带**手机应用的 HICON，
         // 让 Windows 用自己的应用图标（NIIF_INFO）。之前带 NIIF_USER 自定义图标
         // 在 Win11 上会出现“调用成功但屏幕空白”，主线通知不能依赖这种不稳的通道。
-        _host.BalloonPresenter = (title, body, _) => _tray?.ShowBalloon(title, body, 5000);
+        _host.BalloonPresenter = (title, body, _, nativeSound) => _tray?.ShowBalloon(title, body, 5000, null, nativeSound);
 
         // 真正的 Windows Toast 通道：注册成功就替代托盘气泡（Win11 也能进通知中心）；
         // 注册失败则保留上面的托盘气泡 / 自绘浮层兜底。

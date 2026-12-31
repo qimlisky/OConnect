@@ -132,21 +132,18 @@ public sealed class AppSettings
     public double NoticeToastBackdrop { get; set; } = 1.0;
 
     /// <summary>
-    /// 通知弹出来的时候要不要响一声提示音（默认 true）。
+    /// 通知弹出来的时候要不要响提示音（默认 true）。
     ///
-    /// <para>这声提示音由 WPF 侧自己播（<c>NoticeChime</c>，打包进程序集的
-    /// <c>Assets/notice.wav</c>），不读 Windows 声音方案 —— 系统把「通知」设成「无」
-    /// 也照样响。所以音量单独由 <see cref="NoticeVolume"/> 控制，不用去系统设置里调。
-    /// 自绘浮层与汇总提示都只在 <b>我们</b> 这边放一次，系统通道不加声音，
-    /// 一条通知只响一次。</para>
+    /// <para>系统通知（Windows Toast / 托盘气泡）使用 Windows 原生提示音，跟随系统声音方案和勿扰；
+    /// 自绘浮层使用 <c>NoticeChime</c> 打包进程序集的 <c>Assets/notice.wav</c>，不依赖系统声音方案。
+    /// 两边各自由实际通道播一次，避免双响；关闭本开关时系统通知显式静音、自绘浮层不播。</para>
     /// </summary>
     public bool NoticeSound { get; set; } = true;
 
     /// <summary>
-    /// 通知提示音的音量（0–100，默认 80；0 = 静音但保留「提示音」开关本身）。
+    /// 自绘浮层提示音的音量（0–100，默认 80；0 = 静音但保留「提示音」开关本身）。
     ///
-    /// <para>提示音是我们自己打包的 <c>Assets/notice.wav</c>（不再是系统「通知」方案那一声），
-    /// 所以音量由我们按采样乘系数控制 —— 和系统音量、系统声音方案互不干扰。
+    /// <para>只控制打包的 <c>Assets/notice.wav</c>，不调系统通知音量；但拉到 0 时也会把系统通知音频设为静音。
     /// 为什么要单独给一个：chime 是两声轻叮，夜里或戴耳机时 100% 偏响，
     /// 但用户又不想把「提示音」整个关掉。</para>
     /// </summary>

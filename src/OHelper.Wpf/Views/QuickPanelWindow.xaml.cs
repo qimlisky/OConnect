@@ -821,7 +821,7 @@ public partial class QuickPanelWindow : Window
         if (!CastCapability.Supported)
         {
             AppHost.Current.BalloonPresenter?.Invoke(
-                "投屏", "当前版本投屏入口已关闭，请检查 OHELPER_CAST_ENABLED 设置。", null);
+                "投屏", "当前版本投屏入口已关闭，请检查 OHELPER_CAST_ENABLED 设置。", null, false);
             return;
         }
 
@@ -867,13 +867,13 @@ public partial class QuickPanelWindow : Window
                 host.BalloonPresenter?.Invoke(
                     "投屏未发出",
                     "DataBus(46999) 不可用：手机没连，或被官方 OPPO 互联 占着。",
-                    null);
+                    null, false);
             }
         }
         catch (Exception ex)
         {
             host.Log.Exception("Panel", ex, "快捷面板直接投屏失败");
-            host.BalloonPresenter?.Invoke("投屏失败", ex.Message, null);
+            host.BalloonPresenter?.Invoke("投屏失败", ex.Message, null, false);
         }
     }
 
@@ -947,7 +947,7 @@ public partial class QuickPanelWindow : Window
         AppHost.Current.BalloonPresenter?.Invoke(
             "手机未连接",
             $"请先在设备页连接手机，再{action}。",
-            null);
+            null, false);
         return false;
     }
 

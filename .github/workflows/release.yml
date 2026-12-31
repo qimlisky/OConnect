@@ -111,6 +111,16 @@ jobs:
           }
           Get-ChildItem 'third_party/ffmpeg/bin/x64', 'third_party/libheif/win-x64' | Select-Object Name, Length
 
+          # Windows Toast 的 WinRT 投影程序集：csproj 通过 NuGet 缓存路径直接 Reference，
+          # 不是 PackageReference，dotnet restore 不会自动拉取；这里提前放进全局缓存目录。
+          $winsdkZip = Join-Path $tmp 'winsdkref.zip'
+          Get-Checked 'https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.net.ref/10.0.19041.87/microsoft.windows.sdk.net.ref.10.0.19041.87.nupkg' $winsdkZip 'a40057b09a13efede843b5189839e73e04d013d5c6420f45b6009abc8ddba220'
+          $winsdkCache = Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.sdk.net.ref\10.0.19041.87'
+          New-Item -ItemType Directory -Force -Path $winsdkCache | Out-Null
+          Expand-Archive -Path $winsdkZip -DestinationPath $winsdkCache -Force
+          $winsdkDll = Join-Path $winsdkCache 'lib\net9.0\Microsoft.Windows.SDK.NET.dll'
+          if (-not (Test-Path $winsdkDll)) { throw "Windows SDK 投影程序集缺失：$winsdkDll" }
+
       - name: 发布（Release x64，框架依赖）
         shell: pwsh
         run: |

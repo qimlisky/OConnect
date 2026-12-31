@@ -217,7 +217,7 @@ public sealed class TrayService : IDisposable
         }
     }
 
-    public void ShowBalloon(string title, string text, int milliseconds = 3000, byte[]? iconBytes = null)
+    public void ShowBalloon(string title, string text, int milliseconds = 3000, byte[]? iconBytes = null, bool nativeSound = false)
     {
         if (!_added)
         {
@@ -228,14 +228,15 @@ public sealed class TrayService : IDisposable
         data.uFlags = TrayNative.NIF_INFO;
 
         var balloonIcon = iconBytes is { Length: > 0 } ? GetBalloonIcon(iconBytes) : IntPtr.Zero;
+        var soundFlag = nativeSound ? 0u : TrayNative.NIIF_NOSOUND;
         if (balloonIcon != IntPtr.Zero)
         {
-            data.dwInfoFlags = TrayNative.NIIF_USER | TrayNative.NIIF_NOSOUND;
+            data.dwInfoFlags = TrayNative.NIIF_USER | soundFlag;
             data.hBalloonIcon = balloonIcon;
         }
         else
         {
-            data.dwInfoFlags = TrayNative.NIIF_INFO | TrayNative.NIIF_NOSOUND;
+            data.dwInfoFlags = TrayNative.NIIF_INFO | soundFlag;
         }
 
         data.szInfoTitle = Trim(title, 63);

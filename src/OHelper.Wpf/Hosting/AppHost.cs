@@ -39,7 +39,7 @@ public sealed class AppHost : IAsyncDisposable
     public NotificationCenter Notifications { get; } = new();
 
     /// <summary>没有勾「自绘浮层」时的兜底通道（托盘气泡）。由 App 启动时接上。</summary>
-    public Action<string, string, byte[]?>? BalloonPresenter { get; set; }
+    public Action<string, string, byte[]?, bool>? BalloonPresenter { get; set; }
 
     /// <summary>快捷面板「字幕」格和托盘「字幕转录」共用：叫起 Win11 实时字幕。</summary>
     public void OpenLiveCaptions()
@@ -47,7 +47,7 @@ public sealed class AppHost : IAsyncDisposable
         var reason = LiveCaptionsBridge.TryOpen(Log);
         if (reason is not null)
         {
-            BalloonPresenter?.Invoke("字幕转录不可用", reason, null);
+            BalloonPresenter?.Invoke("字幕转录不可用", reason, null, false);
         }
     }
 
@@ -1165,7 +1165,7 @@ public sealed class AppHost : IAsyncDisposable
     {
         try
         {
-            BalloonPresenter?.Invoke(title, body, null);
+            BalloonPresenter?.Invoke(title, body, null, false);
         }
         catch
         {
@@ -2159,11 +2159,6 @@ public sealed class AppHost : IAsyncDisposable
                     Log.Exception("Notice", ex, "同步汇总提示显示失败");
                 }
             });
-
-            if (Settings.Current.NoticeSound)
-            {
-                NoticeChime.Play();
-            }
         });
     }
 
@@ -2328,29 +2323,17 @@ public sealed class AppHost : IAsyncDisposable
         var title = item.DisplayTitle;
         var body = item.Text;
 
-        // 全屏（玩游戏 / 放 PPT / 全屏视频）时按设置处理：不弹 / 透明弹 / 照常弹（#450/#451）。
-        if (!TryGetNoticeBackdrop(out var backdrop))
-        {
-            Log.Info("Notice", $"[全屏] 只进列表不打扰：{LogSensitive.Text(item.DisplayAppName)} / {LogSensitive.Text(title)}");
-            return;
-        }
-
         UiThread.Post(() =>
         {
             try
             {
-                ShowNotice(title, body, item.IconBytes, item.DisplayAppName, backdrop);
+                ShowNotice(title, body, item.IconBytes, item.DisplayAppName);
             }
             catch (Exception ex)
             {
                 Log.Exception("Notice", ex, "通知浮层显示失败");
             }
         });
-
-        if (Settings.Current.NoticeSound)
-        {
-            NoticeChime.Play();
-        }
     }
 
     /// <summary>
@@ -2359,40 +2342,27 @@ public sealed class AppHost : IAsyncDisposable
     /// 1 系统通知 —— 走 Windows 的通知通道（托盘气泡），能进通知中心、跟随系统勿扰；
     /// 没有托盘时系统那一路没有载体，退回自绘浮层，保证不会“设置开了却什么都不弹”。
     /// </summary>
-    private void ShowNotice(string title, string body, byte[]? icon, string appName, double? backdropOverride = null)
+    private void ShowNotice(string title, string body, byte[]? icon, string appName)
     {
-        // 汇总提示这类不经过 PopupNotice 的也在这里拦一道（#450/#451）。
-        double backdrop;
-        if (backdropOverride is { } forced)
-        {
-            backdrop = forced;
-        }
-        else if (!TryGetNoticeBackdrop(out backdrop))
-        {
-            Log.Info("Notice", $"[全屏] 不弹提示：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}");
-            return;
-        }
-        // 系统通知优先走真 Windows Toast（进入通知中心，锁屏/勿扰跟随系统）。
+        // 系统通知优先走真 Windows Toast（进入通知中心，锁屏/勿扰/全屏判定都跟随系统）。
         // 只有 Toast 通道没注册成功时，才退回旧通道：
         // - Win10 用托盘气泡；
         // - Win11 气泡不可见（#318），直接退回自绘浮层，至少屏幕上有东西。
         var isWin11 = Environment.OSVersion.Version.Build >= 22000;
         var useSystemNotice = !Settings.Current.NoticeToastOverlay;
+        var soundEnabled = Settings.Current.NoticeSound && Settings.Current.NoticeVolume > 0;
 
         if (useSystemNotice)
         {
             if (WindowsToastNotice.IsAvailable
-                && WindowsToastNotice.Show(title, body, icon, () =>
+                && WindowsToastNotice.Show(title, body, icon, soundEnabled, () =>
                 {
                     // Toast 在后台发送失败：投回 UI 线程用自绘浮层兜底，不能静默丢掉。
                     UiThread.Post(() =>
                     {
                         try
                         {
-                            OHelper.Wpf.Views.NoticeToastWindow.Show(
-                                title, body, Settings.Current.NoticeToastSeconds, icon, appName, backdrop,
-                                Settings.Current.NoticeToastAutoHeightBeta,
-                                Settings.Current.NoticeToastMaxHeight);
+                            ShowOverlayNotice(title, body, icon, appName);
                             Log.Warn("Notice", $"[NOTICE] Toast 发送失败，已退回自绘浮层：{LogSensitive.Text(title)}");
                         }
                         catch (Exception ex)
@@ -2408,7 +2378,8 @@ public sealed class AppHost : IAsyncDisposable
 
             if (!isWin11 && BalloonPresenter is not null)
             {
-                BalloonPresenter!(title, body, null);
+                // Win10 托盘气泡本身也是系统通知：实参 soundEnabled 决定用 Windows 原生提示音还是静音。
+                BalloonPresenter!(title, body, null, soundEnabled);
                 Log.Info("Notice", $"[NOTICE] 系统托盘气泡：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}");
                 return;
             }
@@ -2416,11 +2387,39 @@ public sealed class AppHost : IAsyncDisposable
             Log.Warn("Notice", "Windows Toast 通道不可用，已自动退回自绘浮层");
         }
 
+        ShowOverlayNotice(title, body, icon, appName);
+    }
+
+    /// <summary>
+    /// 自绘浮层的完整显示流程（全屏策略、外观、自带 chime 都只在这里处理）。
+    /// 系统 Toast 不经过这里，避免自绘设置影响原生通知的显示/声音。
+    /// </summary>
+    private void ShowOverlayNotice(string title, string body, byte[]? icon, string appName)
+    {
+        if (!TryGetNoticeBackdrop(out var backdrop))
+        {
+            Log.Info("Notice", $"[全屏] 不弹提示：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}");
+            return;
+        }
+
         OHelper.Wpf.Views.NoticeToastWindow.Show(
             title, body, Settings.Current.NoticeToastSeconds, icon, appName, backdrop,
             Settings.Current.NoticeToastAutoHeightBeta,
             Settings.Current.NoticeToastMaxHeight);
+        PlayNoticeChime();
         Log.Info("Notice", $"[NOTICE] 自绘浮层：{LogSensitive.Text(appName)} / {LogSensitive.Text(title)}（背景 {backdrop:0.##}）");
+    }
+
+    /// <summary>
+    /// 自绘浮层没有系统提示音，只在这条路补播自带 chime；
+    /// 系统 Toast / 托盘气泡的提示音由 Windows 原生通知音负责，不能再走这里，否则会双响。
+    /// </summary>
+    private void PlayNoticeChime()
+    {
+        if (Settings.Current.NoticeSound)
+        {
+            NoticeChime.Play();
+        }
     }
 
     private void RememberNoticeApp(string key, string displayName)
