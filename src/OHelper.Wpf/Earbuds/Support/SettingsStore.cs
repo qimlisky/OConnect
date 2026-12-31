@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Threading;
+using OHelper.Core.Infrastructure;
 
 namespace OHelper.Wpf.Earbuds;
 
@@ -158,7 +159,7 @@ public sealed class SettingsStore
                 sb.Append(key).Append('=').Append(value).Append('\n');
             }
 
-            File.WriteAllText(_path, sb.ToString());
+            AtomicFile.WriteAllText(_path, sb.ToString());
         }
         catch (Exception ex)
         {

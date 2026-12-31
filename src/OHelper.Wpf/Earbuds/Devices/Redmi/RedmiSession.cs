@@ -122,7 +122,8 @@ public sealed class RedmiSession : EarbudSession
             throw new TimeoutException("等待 0x50 鉴权响应超时");
         }
 
-        RcspMessage answer = response.Task.Result;
+        // 后台 RFCOMM 协议线程已完成有界等待；用 GetResult 保留原始异常，避免 AggregateException 包装。
+        RcspMessage answer = response.Task.GetAwaiter().GetResult();
         if (answer.Payload.Length < 16)
         {
             throw new InvalidOperationException("鉴权响应长度不足 16 字节");

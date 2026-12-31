@@ -4,7 +4,7 @@
     <!--
         控件样式。规则：
           ① 样式里的画刷一律 DynamicResource —— 切深浅色时不用重建控件；
-          ② 圆角统一 8/10 两档，不出现 3、5、7 这种零碎数值；
+          ② 交互控件圆角统一 6/8/10；胶囊、状态点和进度条按几何尺寸设置；
           ③ 所有可点控件的悬停都只加一层半透明白/黑，不换色相，避免界面花。
 
         注意：导航项里的图标和文字**不设** Foreground，靠属性继承拿 RadioButton 的
@@ -17,7 +17,7 @@
         <Setter Property="Control.Template">
             <Setter.Value>
                 <ControlTemplate>
-                    <Border BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" CornerRadius="4"
+                    <Border BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" CornerRadius="6"
                             Margin="-2" SnapsToDevicePixels="True" />
                 </ControlTemplate>
             </Setter.Value>
@@ -127,7 +127,7 @@
         <Setter Property="Background" Value="{DynamicResource CardBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="10" />
         <Setter Property="Padding" Value="16" />
     </Style>
 
@@ -147,7 +147,7 @@
                 <ControlTemplate TargetType="{x:Type Button}">
                     <Border x:Name="Bd"
                             Background="{TemplateBinding Background}"
-                            CornerRadius="4"
+                            CornerRadius="6"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
@@ -185,7 +185,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="4"
+                            CornerRadius="6"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>

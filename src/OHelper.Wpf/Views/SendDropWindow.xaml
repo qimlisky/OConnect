@@ -20,7 +20,7 @@
         TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale"
         FontFamily="{StaticResource UiFontFamily}" FontSize="13">
 
-    <Border x:Name="ZoneRoot" Width="300" CornerRadius="16"
+    <Border x:Name="ZoneRoot" Width="300" CornerRadius="10"
             Background="{DynamicResource FlyoutBrush}"
             BorderBrush="{DynamicResource CardStrokeBrush}" BorderThickness="1">
         <Grid x:Name="DropSurface" Background="Transparent" AllowDrop="True"
@@ -65,7 +65,7 @@
 
             <!-- 拖到卡上时的高亮：叠在卡底之上的一层，绝不能像 WinUI 那样直接换掉 ZoneRoot.Background
                  （那样松手/拖拽中整张卡就变成半透明，底色全没了）。不参与命中测试。 -->
-            <Border x:Name="Highlight" CornerRadius="16" Background="Transparent"
+            <Border x:Name="Highlight" CornerRadius="10" Background="Transparent"
                     IsHitTestVisible="False" />
         </Grid>
     </Border>

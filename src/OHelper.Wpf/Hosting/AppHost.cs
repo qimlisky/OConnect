@@ -2580,10 +2580,10 @@ public sealed class AppHost : IAsyncDisposable
                     return;
                 }
 
-                File.WriteAllText(
+                AtomicFile.WriteAllText(
                     Path.Combine(AppPaths.ConfigDirectory, "notice-seen.json"),
                     JsonSerializer.Serialize(_seenNoticeKeys));
-                File.WriteAllText(
+                AtomicFile.WriteAllText(
                     Path.Combine(AppPaths.ConfigDirectory, "notice-apps.json"),
                     JsonSerializer.Serialize(_seenNoticeApps));
             }

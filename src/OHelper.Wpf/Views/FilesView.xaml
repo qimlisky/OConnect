@@ -102,7 +102,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type ListViewItem}">
-                        <Border x:Name="Bd" CornerRadius="4" Margin="0,0,0,1" Padding="0"
+                        <Border x:Name="Bd" CornerRadius="6" Margin="0,0,0,1" Padding="0"
                                 Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
                             <ContentPresenter />
                         </Border>
@@ -170,7 +170,7 @@
             </ComboBox>
 
             <StackPanel Grid.Column="3" Orientation="Horizontal">
-                <Button Style="{StaticResource GhostButton}" FontSize="12.5" MinHeight="30"
+                <Button Style="{StaticResource GhostButton}" FontSize="13" MinHeight="30"
                         Click="OnGoUp" IsEnabled="{Binding CanGoUp}" Margin="0,0,6,0" ToolTip="上一级">
                     <StackPanel Orientation="Horizontal">
                         <Path Data="{StaticResource Ic.ArrowUp}" Style="{StaticResource ArkeIcon}"
@@ -179,7 +179,7 @@
                         <TextBlock Text="上一级" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <Button Style="{StaticResource GhostButton}" FontSize="12.5" MinHeight="30"
+                <Button Style="{StaticResource GhostButton}" FontSize="13" MinHeight="30"
                         Click="OnRefresh" Margin="0,0,6,0" ToolTip="刷新">
                     <StackPanel Orientation="Horizontal">
                         <Path Data="{StaticResource Ic.Refresh}" Style="{StaticResource ArkeIcon}"
@@ -188,7 +188,7 @@
                         <TextBlock Text="刷新" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <Button Style="{StaticResource GhostButton}" FontSize="12.5" MinHeight="30"
+                <Button Style="{StaticResource GhostButton}" FontSize="13" MinHeight="30"
                         MinWidth="84" Click="OnToggleDetails" ToolTip="显示 / 收起右侧预览面板" Margin="0,0,6,0">
                     <StackPanel Orientation="Horizontal">
                         <Path Data="{StaticResource Ic.Preview}" Style="{StaticResource ArkeIcon}"
@@ -197,11 +197,11 @@
                         <TextBlock Text="{Binding DetailToggleText}" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <Button Content="上传文件" Style="{StaticResource GhostButton}" FontSize="12.5" MinHeight="30"
+                <Button Content="上传文件" Style="{StaticResource GhostButton}" FontSize="13" MinHeight="30"
                         Click="OnUpload" IsEnabled="{Binding HasDevice}" Margin="0,0,6,0" />
-                <Button Content="共享目录" Style="{StaticResource GhostButton}" FontSize="12.5" MinHeight="30"
+                <Button Content="共享目录" Style="{StaticResource GhostButton}" FontSize="13" MinHeight="30"
                         Command="{Binding OpenSharedCommand}" Margin="0,0,6,0" />
-                <Button Content="下载目录" Style="{StaticResource GhostButton}" FontSize="12.5" MinHeight="30"
+                <Button Content="下载目录" Style="{StaticResource GhostButton}" FontSize="13" MinHeight="30"
                         Command="{Binding OpenDownloadCommand}" />
             </StackPanel>
         </Grid>
@@ -223,7 +223,7 @@
                 </Grid.RowDefinitions>
 
                 <StackPanel Grid.Row="0" Margin="4,0,0,8">
-                    <TextBlock Text="手机文件" FontWeight="SemiBold" FontSize="13.5" />
+                    <TextBlock Text="手机文件" FontWeight="SemiBold" FontSize="14" />
                     <TextBlock Text="{Binding DeviceStateText}" Style="{StaticResource TinyText}"
                                TextWrapping="Wrap" Margin="0,2,0,0" />
                     <!-- 正在向手机要一级菜单（file.root 要 1.5–2.5s）：贴在标题下面、列表上面，
@@ -275,7 +275,7 @@
                                       Style="{StaticResource ArkeIcon}" HorizontalAlignment="Left"
                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" />
                                 <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center"
-                                           FontSize="12.5" TextTrimming="CharacterEllipsis" />
+                                           FontSize="13" TextTrimming="CharacterEllipsis" />
                                 <TextBlock Grid.Column="2" Text="{Binding CountText}"
                                            Style="{StaticResource TinyText}" VerticalAlignment="Center"
                                            FontSize="11" Margin="6,0" />
@@ -312,7 +312,7 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- 返回上级：进过分类或目录才出现；在一级菜单上没有「上一级」 -->
-                        <Button Grid.Column="0" Style="{StaticResource GhostButton}" FontSize="11.5" MinHeight="30"
+                        <Button Grid.Column="0" Style="{StaticResource GhostButton}" FontSize="12" MinHeight="30"
                                 Padding="8,0" Margin="0,0,8,0"
                                 Click="OnGoUpLevel"
                                 Visibility="{Binding CanReturnToRoot, Converter={StaticResource BoolToVisibility}}"
@@ -341,7 +341,7 @@
                                                        Foreground="{DynamicResource TextTertiaryBrush}"
                                                        Visibility="{Binding HasSeparator, Converter={StaticResource BoolToVisibility}}" />
                                             <TextBlock Text="{Binding Name}" VerticalAlignment="Center"
-                                                       FontSize="12.5"
+                                                       FontSize="13"
                                                        TextTrimming="CharacterEllipsis" MaxWidth="220"
                                                        FontWeight="{Binding Weight}" Tag="{Binding}"
                                                        MouseLeftButtonUp="OnCrumbClick">
@@ -395,7 +395,7 @@
 
                     <!-- 写操作带：按钮先叫出输入条，输入条填完按「确定」才下发。窄窗整条折行，不会被裁掉 -->
                     <WrapPanel Grid.Row="1" Margin="0,8,0,0" Orientation="Horizontal">
-                        <Button Style="{StaticResource GhostButton}" FontSize="11.5" MinHeight="30"
+                        <Button Style="{StaticResource GhostButton}" FontSize="12" MinHeight="30"
                                 Padding="9,0" Margin="0,0,6,0"
                                 Click="OnCreateFolder" IsEnabled="{Binding HasDevice}">
                             <StackPanel Orientation="Horizontal">
@@ -405,7 +405,7 @@
                                 <TextBlock Text="新建文件夹" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource GhostButton}" FontSize="11.5" MinHeight="30"
+                        <Button Style="{StaticResource GhostButton}" FontSize="12" MinHeight="30"
                                 Padding="9,0" Margin="0,0,6,0"
                                 Click="OnRename" IsEnabled="{Binding HasSelection}">
                             <StackPanel Orientation="Horizontal">
@@ -415,7 +415,7 @@
                                 <TextBlock Text="重命名" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource GhostButton}" FontSize="11.5" MinHeight="30"
+                        <Button Style="{StaticResource GhostButton}" FontSize="12" MinHeight="30"
                                 Padding="9,0" Margin="0,0,6,0"
                                 Click="OnDelete" IsEnabled="{Binding HasSelection}">
                             <StackPanel Orientation="Horizontal">
@@ -425,7 +425,7 @@
                                 <TextBlock Text="删除" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource GhostButton}" FontSize="11.5" MinHeight="30" Padding="9,0"
+                        <Button Style="{StaticResource GhostButton}" FontSize="12" MinHeight="30" Padding="9,0"
                                 Click="OnDownload" IsEnabled="{Binding CanDownload}">
                             <StackPanel Orientation="Horizontal">
                                 <Path Data="{StaticResource Ic.Download}" Style="{StaticResource ArkeIcon}"
@@ -458,9 +458,9 @@
                                     </TextBlock.Style>
                                 </TextBlock>
                             </Grid>
-                            <Button Content="确定" Style="{StaticResource GhostButton}" FontSize="11.5"
+                            <Button Content="确定" Style="{StaticResource GhostButton}" FontSize="12"
                                     MinHeight="30" Padding="10,0" Margin="0,0,6,0" Click="OnCommitNameEdit" />
-                            <Button Content="取消" Style="{StaticResource GhostButton}" FontSize="11.5"
+                            <Button Content="取消" Style="{StaticResource GhostButton}" FontSize="12"
                                     MinHeight="30" Padding="10,0" Click="OnCancelNameEdit" />
                         </WrapPanel>
                     </WrapPanel>
@@ -595,19 +595,19 @@
                                                    Visibility="{Binding ShowTypeIcon, Converter={StaticResource BoolToVisibility}}" />
                                         </Grid>
                                         <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center"
-                                                   FontSize="12.5" TextTrimming="CharacterEllipsis"
+                                                   FontSize="13" TextTrimming="CharacterEllipsis"
                                                    ToolTip="{Binding Name}"
                                                    Foreground="{DynamicResource TextPrimaryBrush}" />
                                         <TextBlock Grid.Column="2" Text="{Binding SizeText}"
-                                                   Style="{StaticResource TinyText}" FontSize="11.5"
+                                                   Style="{StaticResource TinyText}" FontSize="12"
                                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                                    HorizontalAlignment="Right" Margin="0,0,10,0" />
                                         <TextBlock Grid.Column="3" Text="{Binding TypeText}"
-                                                   Style="{StaticResource TinyText}" FontSize="11.5"
+                                                   Style="{StaticResource TinyText}" FontSize="12"
                                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                                    Visibility="{Binding ShowTypeColumn, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource BoolToVisibility}}" />
                                         <TextBlock Grid.Column="4" Text="{Binding ModifiedText}"
-                                                   Style="{StaticResource TinyText}" FontSize="11.5"
+                                                   Style="{StaticResource TinyText}" FontSize="12"
                                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                 </DataTemplate>
@@ -630,13 +630,13 @@
                                 BorderBrush="{DynamicResource CardStrokeBrush}" BorderThickness="1"
                                 Visibility="{Binding HasBatchSelection, Converter={StaticResource BoolToVisibility}}">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="{Binding BatchText}" FontSize="11.5" VerticalAlignment="Center"
+                                <TextBlock Text="{Binding BatchText}" FontSize="12" VerticalAlignment="Center"
                                            Margin="0,0,10,0" />
-                                <Button Content="下载" Style="{StaticResource GhostButton}" FontSize="11.5"
+                                <Button Content="下载" Style="{StaticResource GhostButton}" FontSize="12"
                                         Padding="9,2" MinHeight="24" Margin="0,0,6,0" Click="OnBatchDownload" />
-                                <Button Content="删除" Style="{StaticResource GhostButton}" FontSize="11.5"
+                                <Button Content="删除" Style="{StaticResource GhostButton}" FontSize="12"
                                         Padding="9,2" MinHeight="24" Margin="0,0,6,0" Click="OnBatchDelete" />
-                                <Button Content="取消选择" Style="{StaticResource GhostButton}" FontSize="11.5"
+                                <Button Content="取消选择" Style="{StaticResource GhostButton}" FontSize="12"
                                         Padding="9,2" MinHeight="24" Click="OnClearSelection" />
                             </StackPanel>
                         </Border>
@@ -660,13 +660,13 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding StatusText}" Style="{StaticResource TinyText}"
-                                   FontSize="11.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                   FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                         <Button Grid.Column="1" Content="{Binding MoreText}" Style="{StaticResource GhostButton}"
                                 FontSize="11" Padding="8,1" MinHeight="22" Margin="12,0,0,0"
                                 Click="OnLoadMore" IsEnabled="{Binding CanLoadMore}"
                                 Visibility="{Binding HasMoreEntries, Converter={StaticResource BoolToVisibility}}" />
                         <TextBlock Grid.Column="2" Text="{Binding SummaryText}" Style="{StaticResource TinyText}"
-                                   FontSize="11.5" Margin="12,0,0,0" VerticalAlignment="Center" />
+                                   FontSize="12" Margin="12,0,0,0" VerticalAlignment="Center" />
                     </Grid>
                 </Grid>
             </Border>
@@ -683,7 +683,7 @@
                     </Grid.RowDefinitions>
 
                     <Grid Grid.Row="0" Margin="0,0,0,10">
-                        <TextBlock Text="详情" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" />
+                        <TextBlock Text="详情" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" />
                         <Button Style="{StaticResource GhostButton}" MinWidth="28" MinHeight="26" Padding="4,0"
                                 HorizontalAlignment="Right" Click="OnToggleDetails" ToolTip="收起详情">
                             <Path Data="{StaticResource Ic.Close}" Style="{StaticResource ArkeIcon}" Width="14" Height="14"
@@ -725,18 +725,18 @@
 
                             <StackPanel Margin="0,10,0,0"
                                         Visibility="{Binding HasSelection, Converter={StaticResource BoolToVisibility}}">
-                                <TextBlock Text="{Binding DetailName}" FontWeight="SemiBold" FontSize="12.5"
+                                <TextBlock Text="{Binding DetailName}" FontWeight="SemiBold" FontSize="13"
                                            TextWrapping="Wrap" MaxHeight="48" TextTrimming="CharacterEllipsis" />
 
                                 <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource DividerBrush}"
                                         Margin="0,10,0,8" />
 
                                 <TextBlock Text="{Binding DetailMetaLine}" Style="{StaticResource TinyText}"
-                                           FontSize="11.5" TextWrapping="Wrap" />
+                                           FontSize="12" TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding DetailTimeLine}" Style="{StaticResource TinyText}"
-                                           FontSize="11.5" Margin="0,2,0,0" />
+                                           FontSize="12" Margin="0,2,0,0" />
                                 <TextBlock Text="{Binding DetailPathText}" Style="{StaticResource TinyText}"
-                                           FontSize="11.5" TextWrapping="Wrap" MaxHeight="56"
+                                           FontSize="12" TextWrapping="Wrap" MaxHeight="56"
                                            TextTrimming="CharacterEllipsis" Margin="0,8,0,0" />
                             </StackPanel>
                         </StackPanel>
@@ -744,15 +744,15 @@
 
                     <StackPanel Grid.Row="2" Margin="0,10,0,0"
                                 Visibility="{Binding HasSelection, Converter={StaticResource BoolToVisibility}}">
-                        <Button Content="下载到本机" Style="{StaticResource GhostButton}" FontSize="11.5"
+                        <Button Content="下载到本机" Style="{StaticResource GhostButton}" FontSize="12"
                                 Height="28" Click="OnDownload" IsEnabled="{Binding CanDownload}" />
-                        <Button Content="重命名" Style="{StaticResource GhostButton}" FontSize="11.5"
+                        <Button Content="重命名" Style="{StaticResource GhostButton}" FontSize="12"
                                 Height="28" Margin="0,5,0,0" Click="OnRename"
                                 IsEnabled="{Binding HasSelection}" />
-                        <Button Content="删除" Style="{StaticResource GhostButton}" FontSize="11.5"
+                        <Button Content="删除" Style="{StaticResource GhostButton}" FontSize="12"
                                 Height="28" Margin="0,5,0,0" Click="OnDelete"
                                 IsEnabled="{Binding HasSelection}" />
-                        <Button Content="复制手机路径" Style="{StaticResource GhostButton}" FontSize="11.5"
+                        <Button Content="复制手机路径" Style="{StaticResource GhostButton}" FontSize="12"
                                 Height="28" Margin="0,5,0,0" Click="OnCopyRemotePath"
                                 IsEnabled="{Binding HasSelection}" />
                     </StackPanel>

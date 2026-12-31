@@ -105,7 +105,7 @@
         </Style>
     </Window.Resources>
 
-    <Border x:Name="PanelRoot" Margin="12" CornerRadius="16"
+    <Border x:Name="PanelRoot" Margin="12" CornerRadius="10"
             Background="{DynamicResource FlyoutBrush}"
             BorderThickness="1" BorderBrush="{DynamicResource WindowStrokeBrush}">
 
@@ -146,7 +146,7 @@
                 </Grid>
 
                 <!-- 状态灯 -->
-                <Border x:Name="StatusCard" Style="{StaticResource Card}" CornerRadius="12" Padding="14,10" Margin="0,10,0,0">
+                <Border x:Name="StatusCard" Style="{StaticResource Card}" CornerRadius="10" Padding="14,10" Margin="0,10,0,0">
                     <StackPanel>
                         <TextBlock Text="连接状态" FontSize="12"
                                    Foreground="{DynamicResource TextSecondaryBrush}" />
@@ -159,25 +159,25 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Orientation="Horizontal">
-                                <Border x:Name="DotLink" Width="7" Height="7" CornerRadius="4"
+                                <Border x:Name="DotLink" Width="7" Height="7" CornerRadius="3.5"
                                         VerticalAlignment="Center"
                                         Background="{DynamicResource TextTertiaryBrush}" />
                                 <TextBlock Text="连接" FontSize="12" Margin="6,0,0,0" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                <Border x:Name="DotCast" Width="7" Height="7" CornerRadius="4"
+                                <Border x:Name="DotCast" Width="7" Height="7" CornerRadius="3.5"
                                         VerticalAlignment="Center"
                                         Background="{DynamicResource TextTertiaryBrush}" />
                                 <TextBlock Text="投屏" FontSize="12" Margin="6,0,0,0" />
                             </StackPanel>
                             <StackPanel Grid.Column="2" Orientation="Horizontal">
-                                <Border x:Name="DotClip" Width="7" Height="7" CornerRadius="4"
+                                <Border x:Name="DotClip" Width="7" Height="7" CornerRadius="3.5"
                                         VerticalAlignment="Center"
                                         Background="{DynamicResource TextTertiaryBrush}" />
                                 <TextBlock Text="剪贴板" FontSize="12" Margin="6,0,0,0" />
                             </StackPanel>
                             <StackPanel Grid.Column="3" Orientation="Horizontal">
-                                <Border x:Name="DotNotice" Width="7" Height="7" CornerRadius="4"
+                                <Border x:Name="DotNotice" Width="7" Height="7" CornerRadius="3.5"
                                         VerticalAlignment="Center"
                                         Background="{DynamicResource TextTertiaryBrush}" />
                                 <TextBlock Text="通知" FontSize="12" Margin="6,0,0,0" />
@@ -187,7 +187,7 @@
                 </Border>
 
                 <!-- 大卡：应用投屏（照 WinUI：点卡展开手机应用，点应用只投它的画面） -->
-                <Border x:Name="AppCastCard" Style="{StaticResource Card}" CornerRadius="12" Padding="0" Margin="0,10,0,0">
+                <Border x:Name="AppCastCard" Style="{StaticResource Card}" CornerRadius="10" Padding="0" Margin="0,10,0,0">
                     <StackPanel>
                         <Button Style="{StaticResource CardHeaderButton}"
                                 HorizontalContentAlignment="Stretch"
@@ -262,7 +262,7 @@
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
-                                            <Border Width="32" Height="32" CornerRadius="7"
+                                            <Border Width="32" Height="32" CornerRadius="8"
                                                     Background="{DynamicResource ControlBrush}" VerticalAlignment="Center">
                                                 <Image Source="{Binding Icon}" Width="32" Height="32"
                                                        Stretch="UniformToFill" />
@@ -285,7 +285,7 @@
 
                 <!-- 通知：不跳主窗口；点宫格「通知」展开最近通知列表，和 WinUI 一致 -->
                 <Border x:Name="NoticeHistoryPanel" Visibility="Collapsed"
-                        Style="{StaticResource Card}" CornerRadius="12" Padding="0" Margin="0,10,0,0">
+                        Style="{StaticResource Card}" CornerRadius="10" Padding="0" Margin="0,10,0,0">
                     <StackPanel Margin="14,12">
                         <Grid Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>

@@ -19,7 +19,7 @@
     <Grid>
         <Border Background="{DynamicResource WindowBgBrush}"
                 BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
-                CornerRadius="12">
+                CornerRadius="10">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="28" ShadowDepth="4" Opacity="0.35" />
             </Border.Effect>
@@ -27,10 +27,10 @@
 
         <Border Background="{DynamicResource WindowBgBrush}"
                 BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
-                CornerRadius="12" Padding="20,18">
+                CornerRadius="10" Padding="20,18">
 
         <StackPanel>
-            <TextBlock Text="有新设备请求连接" FontSize="17" FontWeight="SemiBold"
+            <TextBlock Text="有新设备请求连接" FontSize="16" FontWeight="SemiBold"
                        Foreground="{DynamicResource TextPrimaryBrush}" />
 
             <StackPanel Margin="0,14,0,0">

@@ -204,8 +204,7 @@ public sealed class TrayService : IDisposable
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(TrayHintFile)!);
-            File.WriteAllText(
+            OHelper.Core.Infrastructure.AtomicFile.WriteAllText(
                 TrayHintFile,
                 JsonSerializer.Serialize(new TrayHintState { TrayHideHintShown = true }));
             return true;
@@ -313,7 +312,7 @@ public sealed class TrayService : IDisposable
             var icoPath = Path.Combine(dir, key + ".ico");
             if (!File.Exists(icoPath))
             {
-                File.WriteAllBytes(icoPath, WrapPngAsIco(png));
+                OHelper.Core.Infrastructure.AtomicFile.WriteAllBytes(icoPath, WrapPngAsIco(png));
             }
 
             handle = TrayNative.LoadImage(

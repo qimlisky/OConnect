@@ -54,9 +54,7 @@ internal static class LogLevelStore
     {
         try
         {
-            var dir = OHelper.Core.Infrastructure.AppPaths.ConfigDirectory;
-            Directory.CreateDirectory(dir);
-            File.WriteAllText(Path, level.ToString());
+            AtomicFile.WriteAllText(Path, level.ToString());
         }
         catch
         {

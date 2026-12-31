@@ -110,8 +110,7 @@ public static class AppPaths
 
         try
         {
-            Directory.CreateDirectory(PortableRoot);
-            File.WriteAllText(
+            AtomicFile.WriteAllText(
                 MarkerPath,
                 preference == StoragePreference.AppData ? AppDataKeyword : "portable");
         }

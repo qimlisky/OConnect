@@ -9,7 +9,7 @@
         FontFamily="{StaticResource UiFontFamily}" FontSize="13">
     <Border x:Name="Zone" Background="{DynamicResource FlyoutBrush}"
             BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2"
-            CornerRadius="14" Padding="18" AllowDrop="True"
+            CornerRadius="10" Padding="18" AllowDrop="True"
             DragOver="OnDragOver" DragLeave="OnDragLeave" Drop="OnDrop"
             MouseLeftButtonDown="OnDragMove">
         <Border.Effect>

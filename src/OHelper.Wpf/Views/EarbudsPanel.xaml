@@ -223,8 +223,8 @@
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="3D 全景声" FontWeight="SemiBold" FontSize="12" />
                                 <Border x:Name="SpatialBadge" Background="{DynamicResource AccentSoftBrush}"
-                                        CornerRadius="4" Padding="4,0" Margin="6,0,0,0" Visibility="Collapsed">
-                                    <TextBlock Text="实验" FontSize="9" Foreground="{DynamicResource AccentBrush}" />
+                                        CornerRadius="6" Padding="4,0" Margin="6,0,0,0" Visibility="Collapsed">
+                                    <TextBlock Text="实验" FontSize="11" Foreground="{DynamicResource AccentBrush}" />
                                 </Border>
                             </StackPanel>
                             <TextBlock Text="头部固定，声音跟着屏幕走" Style="{StaticResource TinyText}" Margin="0,2,0,0" />
@@ -245,8 +245,8 @@
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="低延迟游戏" FontWeight="SemiBold" FontSize="12" />
                                 <Border x:Name="GameBadge" Background="{DynamicResource AccentSoftBrush}"
-                                        CornerRadius="4" Padding="4,0" Margin="6,0,0,0" Visibility="Collapsed">
-                                    <TextBlock Text="实验" FontSize="9" Foreground="{DynamicResource AccentBrush}" />
+                                        CornerRadius="6" Padding="4,0" Margin="6,0,0,0" Visibility="Collapsed">
+                                    <TextBlock Text="实验" FontSize="11" Foreground="{DynamicResource AccentBrush}" />
                                 </Border>
                             </StackPanel>
                             <TextBlock Text="缩短音频延迟，打游戏更跟手" Style="{StaticResource TinyText}" Margin="0,2,0,0" />

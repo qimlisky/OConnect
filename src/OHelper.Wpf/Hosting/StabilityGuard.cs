@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 using OHelper.Core.Infrastructure;
+using OHelper.Wpf.Views;
 
 namespace OHelper.Wpf.Hosting;
 
@@ -114,12 +115,10 @@ public static class StabilityGuard
 
         try
         {
-            MessageBox.Show(
-                "这一步操作出错了，已经记进日志。\n\n" + exception.Message
-                + "\n\n如果反复出现，先把日志发出来再继续操作。",
+            ConfirmWindow.Info(
                 "OHelper",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+                "这一步操作出错了，已经记进日志。\n\n" + exception.Message
+                + "\n\n如果反复出现，先把日志发出来再继续操作。");
         }
         catch
         {

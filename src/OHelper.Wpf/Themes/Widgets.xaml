@@ -30,7 +30,7 @@
                                 <Thumb MinHeight="28">
                                     <Thumb.Template>
                                         <ControlTemplate TargetType="{x:Type Thumb}">
-                                            <Border x:Name="Bar" Margin="2,2" CornerRadius="4"
+                                            <Border x:Name="Bar" Margin="2,2" CornerRadius="6"
                                                     Background="{DynamicResource TextTertiaryBrush}"
                                                     Opacity="0.55" />
                                             <ControlTemplate.Triggers>
@@ -81,7 +81,7 @@
                                         <Thumb MinWidth="28">
                                             <Thumb.Template>
                                                 <ControlTemplate TargetType="{x:Type Thumb}">
-                                                    <Border x:Name="Bar" Margin="2,2" CornerRadius="4"
+                                                    <Border x:Name="Bar" Margin="2,2" CornerRadius="6"
                                                             Background="{DynamicResource TextTertiaryBrush}"
                                                             Opacity="0.55" />
                                                     <ControlTemplate.Triggers>
@@ -321,7 +321,7 @@
                                       IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
                             <ToggleButton.Template>
                                 <ControlTemplate TargetType="{x:Type ToggleButton}">
-                                    <Border x:Name="Bd" CornerRadius="4"
+                                    <Border x:Name="Bd" CornerRadius="6"
                                             Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                             BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                             BorderThickness="1" />
@@ -341,8 +341,8 @@
 
                         <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True"
                                IsOpen="{TemplateBinding IsDropDownOpen}">
-                            <!-- 弹层：浮起感靠 6px 圆角 + 浅描边 + 软阴影；比输入框的 4px 更圆，
-                                 和下面条目 4px 圆角形成一层深浅差。
+                            <!-- 弹层：浮起感靠 6px 圆角 + 浅描边 + 软阴影；与输入框圆角一致，
+                                 和下面条目 6px 圆角形成一层深浅差。
                                  阴影单独一层：挂在装条目的 Border 上会把下拉文字一起位图化。 -->
                             <Grid Margin="0,6,0,0">
                                 <Border Background="{DynamicResource FlyoutBrush}"
@@ -386,7 +386,7 @@
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type ComboBoxItem}">
                     <!-- 三种底色的层次：普通 → 悬停（中性灰）→ 已选中（橙调）→ 选中又被悬停（橙调加深一点） -->
-                    <Border x:Name="Bd" CornerRadius="4" Background="Transparent"
+                    <Border x:Name="Bd" CornerRadius="6" Background="Transparent"
                             Padding="0" MinHeight="30">
                         <Grid>
                             <Rectangle x:Name="Mark" Width="2" Height="14" RadiusX="1" RadiusY="1"
@@ -431,7 +431,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type ToggleButton}">
-                    <Border x:Name="Bd" CornerRadius="4"
+                    <Border x:Name="Bd" CornerRadius="6"
                             Background="{DynamicResource ControlBrush}"
                             BorderBrush="{DynamicResource CardStrokeBrush}" BorderThickness="1"
                             Padding="{TemplateBinding Padding}">

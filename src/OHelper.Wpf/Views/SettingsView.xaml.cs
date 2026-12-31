@@ -87,12 +87,10 @@ public partial class SettingsView : UserControl
 
         if (_viewModel.PortOccupants.Count == 0)
         {
-            MessageBox.Show(
-                Window.GetWindow(this),
-                "没有其它进程占用 10152 / 46999 / 7236。",
+            ConfirmWindow.Info(
                 "OHelper — 端口占用",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+                "没有其它进程占用 10152 / 46999 / 7236。",
+                owner: Window.GetWindow(this));
             return;
         }
 

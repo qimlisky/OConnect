@@ -205,7 +205,7 @@ internal static class WindowsToastNotice
             var path = Path.Combine(dir, $"toast-{hash}.png");
             if (!File.Exists(path))
             {
-                File.WriteAllBytes(path, iconBytes);
+                OHelper.Core.Infrastructure.AtomicFile.WriteAllBytes(path, iconBytes);
             }
 
             return path;

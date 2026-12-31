@@ -64,8 +64,7 @@ public static class AccentSettings
         Current = ToHex(color);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(
+            OHelper.Core.Infrastructure.AtomicFile.WriteAllText(
                 FilePath,
                 JsonSerializer.Serialize(new State { AccentColor = Current }, JsonOptions));
         }

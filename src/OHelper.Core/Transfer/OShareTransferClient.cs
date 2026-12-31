@@ -545,7 +545,7 @@ public sealed class OShareTransferClient
             if (peerCts.IsCancellationRequested)
             {
                 Exception peer = peerError.Task.IsCompleted
-                    ? peerError.Task.Result
+                    ? await peerError.Task.ConfigureAwait(false)
                     : new OperationCanceledException("手机已取消下载");
                 throw peer;
             }
@@ -729,7 +729,7 @@ public sealed class OShareTransferClient
             if (peerCts.IsCancellationRequested)
             {
                 Exception peer = peerError.Task.IsCompleted
-                    ? peerError.Task.Result
+                    ? await peerError.Task.ConfigureAwait(false)
                     : new OperationCanceledException("手机已取消发送");
                 throw peer;
             }

@@ -85,7 +85,7 @@ public partial class PreviewWindow : Window
         PreviewImage.RenderTransform = group;
 
         ApplySourceChrome();
-        Loaded += (_, _) => Load();
+        Loaded += (_, _) => _ = LoadAsync();
         ContentRendered += (_, _) => ApplyTransform();
         Closed += (_, _) =>
         {
@@ -128,7 +128,7 @@ public partial class PreviewWindow : Window
 
         if (!MediaContentGuard.ValidateLocalMedia(path, out _, out _))
         {
-            MessageBox.Show("预览失败，请下载查看", "预览", MessageBoxButton.OK, MessageBoxImage.Information);
+            ConfirmWindow.Info("预览", "预览失败，请下载查看");
             return;
         }
 
@@ -166,7 +166,7 @@ public partial class PreviewWindow : Window
         NavRight.Visibility = s.Count > 1 && s.Index < s.Count - 1 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async void Load()
+    private async Task LoadAsync()
     {
         var generation = ++_loadGeneration;
         var source = _source;
@@ -647,7 +647,7 @@ public partial class PreviewWindow : Window
 
             _source = next;
             ApplySourceChrome();
-            Load();
+            _ = LoadAsync();
         }
         finally
         {

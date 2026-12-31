@@ -4,6 +4,11 @@
 
 - `ffmpeg/` — FFmpeg 8.1 共享库，投屏解码与 YUV→BGRA 转换
 - `libheif/` — libheif 1.20.2 单文件，HEIC / HEIF / AVIF 预览
+- `arke/` — Arke 图标来源与许可说明
+
+## 仓库外的工具：scrcpy
+
+投屏工具 scrcpy 不在仓库内。`OHelper.Wpf.csproj` 在 `..\..\..\tools\scrcpy\scrcpy.exe` 存在时把它复制到输出目录 `tools\scrcpy\`（本机路径 `D:\Oppo-Connect\tools\scrcpy`）。缺失不会导致编译失败，但依赖 scrcpy 的设备/应用投屏功能不可用；新机器需自行准备。
 
 ## 为什么二进制不进 git
 

@@ -5,6 +5,7 @@ using OHelper.Core.Infrastructure;
 using OHelper.Wpf.Hosting;
 using OHelper.Wpf.Shell;
 using OHelper.Wpf.Themes;
+using OHelper.Wpf.Views;
 
 namespace OHelper.Wpf;
 
@@ -62,7 +63,7 @@ public partial class App : Application
                 host.Log.Info("App", "已默认关闭局域网 HTTP 访问（47600 不再监听，可在设置里重新打开）");
             }
 
-            File.WriteAllText(marker, DateTimeOffset.Now.ToString("O"));
+            AtomicFile.WriteAllText(marker, DateTimeOffset.Now.ToString("O"));
         }
         catch (Exception ex)
         {
@@ -93,7 +94,7 @@ public partial class App : Application
                 host.Log.Info("App", "已把「启动时后台运行」设为默认（只挂托盘，不弹主窗口）");
             }
 
-            File.WriteAllText(marker, DateTimeOffset.Now.ToString("O"));
+            AtomicFile.WriteAllText(marker, DateTimeOffset.Now.ToString("O"));
         }
         catch (Exception ex)
         {
@@ -209,12 +210,10 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            MessageBox.Show(
-                "启动失败：" + ex.Message
-                + "\n\n可以先把 data\\config\\settings.json 改名后重启，排除配置损坏。",
+            ConfirmWindow.Info(
                 "OHelper",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+                "启动失败：" + ex.Message
+                + "\n\n可以先把 data\\config\\settings.json 改名后重启，排除配置损坏。");
             Shutdown();
             return;
         }
@@ -279,12 +278,10 @@ public partial class App : Application
         catch (Exception ex)
         {
             _host.Log.Exception("App", ex, "启动服务失败");
-            MessageBox.Show(
-                "连接服务没能启动：" + ex.Message
-                + "\n\n程序可以继续用，但手机可能连不上。看日志 [App] / [LanLink] 的报错。",
+            ConfirmWindow.Info(
                 "OHelper",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+                "连接服务没能启动：" + ex.Message
+                + "\n\n程序可以继续用，但手机可能连不上。看日志 [App] / [LanLink] 的报错。");
         }
 
         // 右下角拖放热点（移植 WinUI 的 DragHotspotWatcher + 投放窗）：
