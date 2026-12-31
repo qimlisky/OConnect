@@ -701,8 +701,9 @@
                         <TextBlock Text="{Binding AuthorText}" Style="{StaticResource Caption}" Margin="0,0,0,6" />
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                             <Button Content="{Binding CheckUpdateButtonText}" Style="{StaticResource GhostButton}"
+                                    Background="{DynamicResource ControlBrush}"
                                     Command="{Binding CheckUpdateCommand}" Margin="0,0,8,0" />
-                            <Button Content="{Binding InstallUpdateButtonText}" Style="{StaticResource GhostButton}"
+                            <Button Content="{Binding InstallUpdateButtonText}" Style="{StaticResource AccentButton}"
                                     Command="{Binding InstallUpdateCommand}"
                                     Visibility="{Binding UpdateInstallVisibility}" />
                         </StackPanel>

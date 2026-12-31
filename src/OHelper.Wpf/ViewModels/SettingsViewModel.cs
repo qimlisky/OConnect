@@ -982,6 +982,18 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     private static string PortState(int port)
     {
+        var owners = LocalNetGuard.DescribePortOccupants(port);
+        var others = owners.Where(o => o.Pid != Environment.ProcessId).ToList();
+        if (others.Count > 0)
+        {
+            return $"{port}：被 {string.Join("、", others.Select(o => o.Title))} 占用";
+        }
+
+        if (owners.Count > 0)
+        {
+            return $"{port}：正常（本程序在监听）";
+        }
+
         try
         {
             var listener = new TcpListener(IPAddress.Any, port);
@@ -991,7 +1003,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         }
         catch
         {
-            return $"{port}：被占用";
+            return $"{port}：无法绑定（可能被系统保留）";
         }
     }
 
