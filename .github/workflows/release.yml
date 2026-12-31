@@ -98,9 +98,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'third_party/libheif/win-x64' | Out-Null
           Copy-Item (Join-Path $tmp 'libheif/runtimes/win-x64/native/libheif.dll') 'third_party/libheif/win-x64/libheif.dll'
 
-          # FFmpeg 8.1（BtbN FFmpeg-Builds 固定日期标签 autobuild-2026-12-16-13-58，gpl-shared 构建）
+          # FFmpeg 8.1（FFmpeg-Builds 固定日期标签 autobuild-2026-12-30-12-43，gpl-shared 构建）
           $ffZip = Join-Path $tmp 'ffmpeg.zip'
-          Get-Checked 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-16-13-58/ffmpeg-n8.1.4-41-gffe6cbcbb3-win64-gpl-shared-8.1.zip' $ffZip '138dc7690e8e3c5aa07ee1560d7aa74686729be0367b90c8cbbbc5e2c7b6c6c7'
+          Get-Checked 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-n8.1.4-54-gc9f829d653-win64-gpl-shared-8.1.zip' $ffZip 'e67fddd7208080ca01de64b7b7f483b1ed501ba12f8642bbf77f73f1487bfec8'
           Expand-Archive -Path $ffZip -DestinationPath (Join-Path $tmp 'ffmpeg') -Force
           $avcodec = Get-ChildItem (Join-Path $tmp 'ffmpeg') -Recurse -Filter 'avcodec-62.dll' | Select-Object -First 1
           if (-not $avcodec) { throw 'FFmpeg 压缩包里没找到 avcodec-62.dll' }
