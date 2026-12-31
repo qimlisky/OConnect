@@ -292,3 +292,28 @@ jobs:
             & gh release create $tag $full $manifest $update --title "OHelper $tag" --notes-file $notes
           }
           if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败（exit=$LASTEXITCODE）" }
+
+      - name: 清空已发布的更新日志
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $notes = 'docs/更新日志.md'
+          if (-not (Test-Path $notes)) { exit 0 }
+
+          [IO.File]::WriteAllText($notes, '')
+          git add -- $notes
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host '更新日志已经是空的，无需提交。'
+            exit 0
+          }
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'docs: 清空已发布版本的更新日志'
+          if ($LASTEXITCODE -ne 0) { throw "提交清空后的更新日志失败（exit=$LASTEXITCODE）" }
+          git push origin "HEAD:refs/heads/$env:REF_NAME"
+          if ($LASTEXITCODE -ne 0) { throw "推送清空后的更新日志失败（exit=$LASTEXITCODE）" }
