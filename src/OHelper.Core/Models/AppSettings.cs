@@ -42,8 +42,8 @@ public sealed class AppSettings
     /// <summary>接收文件的默认保存目录。</summary>
     public string DownloadFolder { get; set; } = Infrastructure.AppPaths.DownloadDirectory;
 
-    /// <summary>同时进行的传输任务数。</summary>
-    public int MaxConcurrentTransfers { get; set; } = 3;
+    /// <summary>历史配置字段：传输已固定串行，只保留字段兼容旧 settings.json。</summary>
+    public int MaxConcurrentTransfers { get; set; } = 1;
 
     /// <summary>文件页「大小」列宽（像素）。名称列自适应吃剩余宽度，长名省略号截断。</summary>
     public double FilesSizeColumnWidth { get; set; } = 100;
@@ -372,7 +372,7 @@ public sealed class AppSettings
                 .ToList();
         }
 
-        MaxConcurrentTransfers = Math.Clamp(MaxConcurrentTransfers, 1, 8);
+        MaxConcurrentTransfers = 1;
 
         // 通知浮层背景不透明度：手改 JSON 写成 0 / 负数 / 超 1 都拉回合法区间，
         // 否则卡片会彻底看不见（#450）。

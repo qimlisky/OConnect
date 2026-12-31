@@ -120,8 +120,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         OpenDownloadFolderCommand = new RelayCommand(() => OpenFolder(S.DownloadFolder));
         OpenConfigFolderCommand = new RelayCommand(() => OpenFolder(CoreAppPaths.ConfigDirectory));
         OpenLogFolderCommand = new RelayCommand(() => OpenFolder(CoreAppPaths.LogDirectory));
-        IncreaseTransfersCommand = new RelayCommand(() => MaxConcurrentTransfers++);
-        DecreaseTransfersCommand = new RelayCommand(() => MaxConcurrentTransfers--);
         ToggleMuteCommand = new RelayCommand(() =>
         {
             _muted = !_muted;
@@ -449,12 +447,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     {
         get => S.DownloadFolder;
         set => Save(s => s.DownloadFolder = NormalizeFolder(value, s.DownloadFolder));
-    }
-
-    public int MaxConcurrentTransfers
-    {
-        get => S.MaxConcurrentTransfers;
-        set => Save(s => s.MaxConcurrentTransfers = Math.Clamp(value, 1, 8));
     }
 
     /// <summary>
@@ -1039,8 +1031,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public RelayCommand OpenDownloadFolderCommand { get; }
     public RelayCommand OpenConfigFolderCommand { get; }
     public RelayCommand OpenLogFolderCommand { get; }
-    public RelayCommand IncreaseTransfersCommand { get; }
-    public RelayCommand DecreaseTransfersCommand { get; }
     public RelayCommand ToggleMuteCommand { get; }
     public RelayCommand RestartLanCommand { get; }
     public RelayCommand RefreshDiagnosticsCommand { get; }

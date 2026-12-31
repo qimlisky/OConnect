@@ -2,16 +2,24 @@
 
 FFmpeg 8.1 共享库，只带投屏解码真正用到的那几个模块。
 
-来源：BtbN 的 FFmpeg-Builds `ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip`
-（<https://github.com/BtbN/FFmpeg-Builds/releases/tag/latest>）。
+版本：FFmpeg `n8.1.4-54-gc9f829d653-20261230`（FFmpeg 8.1，FFmpeg-Builds `win64-gpl-shared`）
+
+来源：FFmpeg-Builds 的固定标签 `autobuild-2026-12-30-12-43`，
+资产 `ffmpeg-n8.1.4-54-gc9f829d653-win64-gpl-shared-8.1.zip`：
+
+- 发布页：<https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-30-12-43>
+- 下载地址：<https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-n8.1.4-54-gc9f829d653-win64-gpl-shared-8.1.zip>
+- SHA-256：`e67fddd7208080ca01de64b7b7f483b1ed501ba12f8642bbf77f73f1487bfec8`
+
+本地这份与 `.github/workflows/release.yml` 发布时下载的 FFmpeg 版本保持一致。
 
 ## 文件
 
 | DLL | 体积 | 用途 |
 | --- | --- | --- |
-| `avcodec-62.dll` | 116.19 MB | H.264 解码（`avcodec_find_decoder` / `avcodec_send_packet` / `avcodec_receive_frame`） |
+| `avcodec-62.dll` | 117.98 MB | H.264 解码（`avcodec_find_decoder` / `avcodec_send_packet` / `avcodec_receive_frame`） |
 | `avutil-60.dll` | 2.89 MB | 帧、包、内存、错误码等基础设施 |
-| `swscale-9.dll` | 12.35 MB | YUV420P / NV12 → BGRA 的颜色与排布转换（`sws_scale`），颜色矩阵也在这里设 |
+| `swscale-9.dll` | 11.95 MB | YUV420P / NV12 → BGRA 的颜色与排布转换（`sws_scale`），颜色矩阵也在这里设 |
 | `swresample-6.dll` | 0.71 MB | 预留：以后音频改走 FFmpeg 解码时用 |
 
 不带 `avformat` / `avfilter` / `avdevice`：手机送来的是裸 Annex-B 访问单元，没有容器可解。

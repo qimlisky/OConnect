@@ -217,37 +217,6 @@
                                     Command="{Binding OpenDownloadFolderCommand}" />
                         </Grid>
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="96" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="同时传输数" Style="{StaticResource SettingLabel}" />
-                            <Grid Grid.Column="1" Width="146" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="28" />
-                                </Grid.ColumnDefinitions>
-                                <TextBox Grid.Column="0" Style="{StaticResource InputBox}"
-                                         Text="{Binding MaxConcurrentTransfers, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                         Margin="0,0,-1,0" />
-                                <Border Grid.Column="1" Background="{DynamicResource ControlBrush}"
-                                        BorderBrush="{DynamicResource CardStrokeBrush}" BorderThickness="0,1,1,1"
-                                        CornerRadius="0,4,4,0">
-                                    <Grid>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="*" />
-                                            <RowDefinition Height="*" />
-                                        </Grid.RowDefinitions>
-                                        <Button Grid.Row="0" Style="{StaticResource SpinChevron}" Content="&#xE70E;"
-                                                ToolTip="增加" AutomationProperties.Name="同时传输数增加" Command="{Binding IncreaseTransfersCommand}" />
-                                        <Button Grid.Row="1" Style="{StaticResource SpinChevron}" Content="&#xE70D;"
-                                                ToolTip="减少" AutomationProperties.Name="同时传输数减少" Command="{Binding DecreaseTransfersCommand}" />
-                                    </Grid>
-                                </Border>
-                            </Grid>
-                        </Grid>
-
                         <CheckBox Content="允许局域网内其它设备访问（功能已停用）"
                                   Style="{StaticResource Toggle}" IsEnabled="False"
                                   IsChecked="{Binding AllowLanAccess, Mode=TwoWay}" Margin="0,0,0,6" />

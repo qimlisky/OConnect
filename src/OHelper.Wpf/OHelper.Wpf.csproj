@@ -93,7 +93,7 @@
     <!-- 投屏解码/缩放用的 FFmpeg 原生库（avcodec/avutil/swscale/swresample，见 third_party/ffmpeg/NOTICE.md）。
          2026-12-14 起用本仓库 third_party\ffmpeg 的副本，不再跨仓库读 winui3APP —— 那份 132 MB
          不进 git（见 .gitignore 与 third_party/README.md），换机器时从 winui3APP 或 BtbN 的
-         ffmpeg-n8.1-latest-win64-*-shared-8.1.zip 解出来放到同一路径即可。 -->
+         ffmpeg-n8.1.4-54-gc9f829d653-win64-gpl-shared-8.1.zip 解出来放到同一路径即可。 -->
     <Content Include="..\..\third_party\ffmpeg\bin\x64\*.dll"
              Link="third_party\ffmpeg\bin\x64\%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />

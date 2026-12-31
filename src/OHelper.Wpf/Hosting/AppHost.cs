@@ -562,10 +562,63 @@ public sealed class AppHost : IAsyncDisposable
             });
         });
 
-        await PhoneTransfer.UploadAsync(phoneIp, task, progress, ct).ConfigureAwait(false);
+        // 连续上传多个文件时，手机端 OShare 接收会话释放可能慢半拍：
+        // 第一个成功后马上发第二个 serverstart，手机偶尔不处理导致 20s 超时。
+        // 这里对「还没开始传字节」的连接超时做自动重试，给手机留出收尾时间。
+        const int maxOfficialUploadAttempts = 3;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await PhoneTransfer.UploadAsync(phoneIp, task, progress, ct).ConfigureAwait(false);
+                break;
+            }
+            catch (Exception ex) when (attempt < maxOfficialUploadAttempts
+                                       && !ct.IsCancellationRequested
+                                       && IsRetryableOfficialUploadError(ex, task))
+            {
+                var delayMs = attempt * 1500;
+                Log.Warn("Transfer",
+                    $"官方上传第 {attempt} 次未连上手机（{ex.Message}），{delayMs}ms 后重试 "
+                    + $"（{LogSensitive.Text(task.FileName)}）");
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Transfer",
+                    $"官方上传第 {attempt} 次失败（{ex.Message}），停止重试：{LogSensitive.Text(task.FileName)}");
+                throw;
+            }
+        }
+
         Log.Info("Transfer", $"官方上传完成：{LogSensitive.Text(task.FileName)}");
 
         await RelocateUploadedFileAsync(task, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 只重试「手机还没回连上传服务端」这类尚未开始传数据的失败；
+    /// 已传了字节、手机明确拒绝/取消、或本地文件问题都不重试。
+    /// </summary>
+    private static bool IsRetryableOfficialUploadError(Exception ex, TransferTask task)
+    {
+        if (ex is OperationCanceledException || task.TransferredBytes > 0)
+        {
+            return false;
+        }
+
+        if (ex is TimeoutException)
+        {
+            return true;
+        }
+
+        return ex is InvalidOperationException
+               && (ex.Message.Contains("等待手机回连", StringComparison.Ordinal)
+                   || ex.Message.Contains("serverstart 发不出去", StringComparison.Ordinal));
     }
 
     /// <summary>
