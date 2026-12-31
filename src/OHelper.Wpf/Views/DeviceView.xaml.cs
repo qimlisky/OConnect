@@ -43,7 +43,7 @@ public partial class DeviceView : UserControl
         {
             var allowed = ConfirmWindow.Ask(
                 "忘记设备",
-                $"忘记「{device.DisplayName}」？\n\n它会被从设备列表里删除，下次需要重新发现或手动添加。",
+                $"忘记「{device.DisplayName}」？\n\n它会从设备列表里删除，同时移除本机信任记录和配对密钥，下次需要重新连接并确认。",
                 okText: "忘记");
 
             if (allowed)

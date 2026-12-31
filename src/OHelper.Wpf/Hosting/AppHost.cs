@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -192,6 +193,7 @@ public sealed class AppHost : IAsyncDisposable
         Onet.ActiveDialTimeout += Discovery.OnActiveDialTimeout;
         Onet.ConnectRejected += Discovery.OnConnectRejected;
         Onet.InteractAccepted += Discovery.OnInteractAccepted;
+        Onet.PhoneConfirmRequested += OnPhoneConfirmRequested;
         // 信任必须双方确认且连接成功：拨号超时/被拒绝时清掉“待写入”的信任候选。
         Onet.ActiveDialTimeout += ClearPendingOutboundTrust;
         Onet.ConnectRejected += ClearPendingOutboundTrust;
@@ -1194,8 +1196,8 @@ public sealed class AppHost : IAsyncDisposable
 
         Discovery.AutoConnectEnabled = auto;
         Log.Info("Device", auto
-            ? "连接方式已切换为「无感连接」：自动发现并列出设备，只自动连接已信任设备（首次请在设备页手动选择并确认信任）"
-            : "连接方式已切换为「有感连接」：不再自动拨号，请在设备页手动选择或输入 IP 连接");
+            ? "连接方式：无感连接（只自动连接已信任设备）"
+            : "连接方式：有感连接（仅手动连接）");
     }
 
     /// <summary>
@@ -1274,7 +1276,7 @@ public sealed class AppHost : IAsyncDisposable
 
         if (IsTrustedPeer(deviceId, address))
         {
-            Log.Debug("Trust", $"无感连接：{address}（key={key}）已信任且地址一致，直接拨号");
+            Log.Debug("Trust", $"无感直连：{address} 已信任，直接拨号");
             return Task.FromResult(true);
         }
 
@@ -1299,9 +1301,7 @@ public sealed class AppHost : IAsyncDisposable
             var protocolId = device?.Id ?? $"scp-{deviceId}";
             var identity = Identities.Observe(protocolId, model, name, address);
 
-            Log.Info("Trust", $"首次连接手机：{name} @ {address}（key={key}"
-                              + (identity is null ? "，无稳定身份" : $"，设备码 {identity.Token}")
-                              + "）—— 弹电脑端首次连接确认");
+            Log.Debug("Trust", $"等待电脑确认：{name} @ {address}");
 
             var result = await Views.ConnectApprovalWindow.AskAsync(
                 name,
@@ -1331,17 +1331,13 @@ public sealed class AppHost : IAsyncDisposable
                 }
 
                 Trusted.NoteSeen(key, deviceId, name, address, identity?.Token);
-                Log.Info("Trust", $"已允许连接 {name} @ {address}"
-                                  + (identity is null ? string.Empty : $"（设备码 {identity.Token}）")
-                                  + "（已选择记住：待手机端接受且连接成功后写入信任表）");
+                Log.Info("Trust", $"已允许（记住）：{name} @ {address} —— 等手机接受");
             }
             else
             {
                 ClearPendingOutboundTrust(address);
                 Trusted.NoteSeen(key, deviceId, name, address, identity?.Token);
-                Log.Info("Trust", $"已允许连接 {name} @ {address}"
-                                  + (identity is null ? string.Empty : $"（设备码 {identity.Token}）")
-                                  + "（只这一次）");
+                Log.Info("Trust", $"已允许（仅本次）：{name} @ {address}");
             }
 
             return true;
@@ -1444,8 +1440,7 @@ public sealed class AppHost : IAsyncDisposable
             var identity = Identities.Observe(protocolId, model, name, address);
             var identityLine = identity?.Summary;
 
-            Log.Info("Trust", $"陌生设备请求入站配对：{name} @ {address}（key={key}"
-                              + (identity is null ? "，无稳定身份" : $"，设备码 {identity.Token}") + "）—— 弹首次连接确认");
+            Log.Debug("Trust", $"等待电脑确认（入站配对）：{name} @ {address}");
 
             var result = await Views.ConnectApprovalWindow.AskAsync(
                 name,
@@ -1471,9 +1466,8 @@ public sealed class AppHost : IAsyncDisposable
                 Trusted.NoteSeen(key, deviceId, name, address, identity?.Token);
             }
 
-            Log.Info("Trust", $"已允许 {name} @ {address} 入站配对"
-                              + (identity is null ? string.Empty : $"（设备码 {identity.Token}）")
-                              + (result.TrustDevice ? "（已记住：以后不再询问）" : "（只这一次）"));
+            Log.Info("Trust", $"已允许配对：{name} @ {address}"
+                              + (result.TrustDevice ? "（记住）" : "（仅本次）"));
             return true;
         }
         catch (Exception ex)
@@ -1504,6 +1498,35 @@ public sealed class AppHost : IAsyncDisposable
     private readonly Dictionary<string, PendingOutboundTrust> _pendingOutboundTrust =
         new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>同一地址的「请手机确认」提示冷却，避免自动重拨时反复弹通知。</summary>
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _phoneConfirmNoticeAt =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// PC 已向手机发出 interact hello、进入等手机 accept 阶段：非 USB 声明下手机通常会弹出确认，
+    /// 在电脑上弹一条提示告知用户去手机上点允许。
+    /// </summary>
+    private void OnPhoneConfirmRequested(string rawAddress)
+    {
+        var address = PeerAddress.Normalize(rawAddress);
+        if (address.Length == 0)
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.Now;
+        if (_phoneConfirmNoticeAt.TryGetValue(address, out var last)
+            && now - last < TimeSpan.FromSeconds(30))
+        {
+            return;
+        }
+
+        _phoneConfirmNoticeAt[address] = now;
+        var name = FirstNonBlank(Devices.FindByAddress(address)?.DisplayName, address)!;
+        Log.Info("Session", $"等待手机确认：{name} @ {address}");
+        PhoneConfirmWindow.ShowForAddress(address, name);
+    }
+
     private void ClearPendingOutboundTrust(string rawAddress)
     {
         if (string.IsNullOrWhiteSpace(rawAddress))
@@ -1512,6 +1535,7 @@ public sealed class AppHost : IAsyncDisposable
         }
 
         var address = PeerAddress.Normalize(rawAddress);
+        PhoneConfirmWindow.CloseForAddress(address);
         lock (_connectApprovalGate)
         {
             _pendingOutboundTrust.Remove(address);
@@ -1539,6 +1563,7 @@ public sealed class AppHost : IAsyncDisposable
         }
 
         var address = PeerAddress.Normalize(rawAddress);
+        PhoneConfirmWindow.CloseForAddress(address);
         PendingOutboundTrust? pending = null;
         lock (_connectApprovalGate)
         {
@@ -1549,6 +1574,8 @@ public sealed class AppHost : IAsyncDisposable
                 if (DateTimeOffset.Now - candidate.At <= TimeSpan.FromMinutes(5))
                 {
                     pending = candidate;
+                    // 与 ForgetDevice 共用同一把锁：别在「忘记设备」清掉信任之后又把旧候选写回来。
+                    Trusted.Trust(pending.Key, pending.DeviceId, pending.Name, pending.Address, pending.IdentityToken);
                 }
             }
         }
@@ -1562,9 +1589,7 @@ public sealed class AppHost : IAsyncDisposable
         }
 
         // 双方都确认且连接真正成功：电脑端此前选了“允许并记住”，手机端也回了 accept。
-        Trusted.Trust(pending.Key, pending.DeviceId, pending.Name, pending.Address, pending.IdentityToken);
-        Log.Info("Trust", $"连接成功（手机端已接受）：{pending.Name} @ {pending.Address}"
-                          + " —— 电脑端已选择记住，写入信任表");
+        Log.Info("Trust", $"手机已接受并写入信任：{pending.Name} @ {pending.Address}");
     }
 
     private async Task AskConnectApprovalAsync(string address)
@@ -1604,8 +1629,7 @@ public sealed class AppHost : IAsyncDisposable
                 var identity = Identities.Observe(device?.Id, device?.Model, name, address);
                 var identityLine = identity?.Summary;
 
-                Log.Info("Trust", $"陌生设备连上来了：{name} @ {address}（key={key}"
-                                  + (identity is null ? "，无稳定身份" : $"，设备码 {identity.Token}") + "）—— 弹连接确认");
+                Log.Debug("Trust", $"等待电脑确认（入站连接）：{name} @ {address}");
 
                 var result = await Views.ConnectApprovalWindow.AskAsync(
                     name,
@@ -1631,10 +1655,8 @@ public sealed class AppHost : IAsyncDisposable
                     Trusted.NoteSeen(key, deviceId, name, address, identity?.Token);
                 }
 
-                Log.Info("Trust", $"已允许 {name} @ {address} 连接"
-                                   + (identity is null ? string.Empty : $"（设备码 {identity.Token}）")
-                                   + (result.TrustDevice ? "（已记住：以后连接和投屏都不再询问）" : "（只这一次）")
-                                   + " —— 投屏一并放行");
+                Log.Info("Trust", $"已允许连接：{name} @ {address}"
+                                   + (result.TrustDevice ? "（记住）" : "（仅本次）"));
             }
             finally
             {
@@ -1791,9 +1813,7 @@ public sealed class AppHost : IAsyncDisposable
         // 一条通道断了不代表设备断了：10152 和 46999 共用同一个设备级连接。
         if (Onet.HasActivePeer || DataBus.HasActivePeer || Odmf.IsMediaSessionAlive)
         {
-            Log.Info("Session", $"一条通道断开（{address}），但设备级连接还在"
-                                + $"（10152={Onet.HasActivePeer}，46999={DataBus.HasActivePeer}，"
-                                + $"投屏中={Odmf.IsMediaSessionAlive}）—— 不降级");
+            Log.Debug("Session", $"一条通道断开（{address}），设备级连接仍在");
             return;
         }
 
@@ -1845,13 +1865,12 @@ public sealed class AppHost : IAsyncDisposable
                     Devices.MarkDisconnected(previous.Id);
                 }
 
-                // 同一条连接会被 10152/46999 各报一次，已经是 Connected 就不重复累计次数。
+                // 同一条连接会被 10152/46999 各报一次，已经是 Connected 就不重复累计次数/写日志。
                 if (device.State != DeviceState.Connected)
                 {
                     Devices.MarkConnected(device.Id);
+                    Log.Info("Session", $"已连接 {LogSensitive.Text(device.DisplayName)}（{device.EndpointText}）");
                 }
-
-                Log.Info("Session", $"已连接 {LogSensitive.Text(device.DisplayName)}（{device.EndpointText}）");
             }
             catch (Exception ex)
             {
@@ -1936,6 +1955,62 @@ public sealed class AppHost : IAsyncDisposable
         var ip = PeerAddress.Normalize(address);
         _deniedAddresses.Remove(ip);
         _deniedAddresses.Remove(address);
+    }
+
+    /// <summary>
+    /// 用户点「忘记这台设备」：除了从设备列表删除，还要清掉本机信任记录、待确认信任和
+    /// SCP 配对密钥；否则下次启动重新发现该手机时，自动连接仍会按旧信任直接拨号。
+    /// </summary>
+    public void ForgetDevice(DeviceInfo device)
+    {
+        var address = PeerAddress.Normalize(device.Address);
+        var pdid = ExtractPdid(device.Id);
+        if (pdid is null && address.Length > 0 && PeerAddress.Same(Onet.PeerIp, address))
+        {
+            pdid = ExtractPdid(Onet.PeerDeviceId);
+        }
+
+        if (pdid is null && address.Length > 0 && PeerAddress.Same(DataBus.PeerIp, address))
+        {
+            pdid = ExtractPdid(DataBus.PeerDeviceId);
+        }
+
+        // 先压住自动拨号和连入，再断开/删信任：防止一个已排队的自动拨号或手机回连
+        // 在“忘记”之后把设备重新连上（用户点「连接」时 ResumeDevice 会恢复）。
+        if (address.Length > 0)
+        {
+            Discovery.SuppressAutoConnect(address);
+            Onet.RefusePeer(address);
+            DataBus.RefusePeer(address);
+        }
+
+        if (device.IsConnected)
+        {
+            DisconnectDevice(device);
+        }
+
+        // 与 OnInteractAcceptedForTrust 共用锁：清掉待确认信任和信任条目必须原子完成，
+        // 否则手机 accept 可以在 Clear 之后、Remove 之前把旧候选写回信任表（2026-12-31）。
+        lock (_connectApprovalGate)
+        {
+            if (pdid is not null)
+            {
+                Trusted.Remove(pdid);
+                _kscStore.Remove(pdid);
+            }
+
+            if (address.Length > 0)
+            {
+                Trusted.Remove(TrustedDeviceStore.BuildKey(null, address));
+                ClearPendingOutboundTrust(address);
+                _deniedAddresses.Remove(address);
+                _phoneConfirmNoticeAt.TryRemove(address, out _);
+            }
+        }
+
+        Devices.Remove(device.Id);
+        Log.Info("Device", $"已忘记设备 {LogSensitive.Text(device.DisplayName)} @ {address}"
+                          + (pdid is null ? string.Empty : $"（已移除信任记录与配对密钥 {pdid}）"));
     }
 
     /// <summary>
@@ -2667,7 +2742,7 @@ public sealed class AppHost : IAsyncDisposable
             try
             {
                 Discovery.Start();
-                Log.Info("Discovery", "开始搜索附近设备");
+                Log.Debug("Discovery", "开始搜索附近设备");
             }
             catch (Exception ex)
             {

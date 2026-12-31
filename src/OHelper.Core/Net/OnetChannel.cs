@@ -877,6 +877,12 @@ public sealed class OnetChannel : IDisposable
     /// <summary>主动方向 interact hello 收到 <c>accept</c>（对端认了这台 PC）时触发，参数是 peer 地址。</summary>
     public event Action<string>? InteractAccepted;
 
+    /// <summary>
+    /// 主动方向已发出 <c>interact hello</c>、开始等手机回 accept 时触发，参数是 peer 地址。
+    /// 非 USB 声明（WLAN 等）下手机通常会在屏幕上弹出连接确认，PC 端据此提示用户去手机确认。
+    /// </summary>
+    public event Action<string>? PhoneConfirmRequested;
+
     /// <summary>加密 DBS 上行的计数，只用来给刷屏的上行流量做日志降噪。</summary>
     private int _dbsUplinkCount;
 
@@ -8614,6 +8620,22 @@ public sealed class OnetChannel : IDisposable
                 _log.Info("ONet", $"已发 {interactText}（dir=0x{scp.InteractDirection:X2}，"
                                   + (isReconnect ? "已配对 → 重连路径（手机不支持会回 interact msg error）" : "标准路径")
                                   + "；等对端回 accept）");
+
+                // 非 USB 声明（默认 WLAN）下，手机收到 interact hello 后通常要弹出连接确认；
+                // USB(3) 是手机免弹分支，不发提示，避免已信任自动重连时误报。
+                if (scp.EffectiveLinkType != OnetCodec.ScpLinkTypeUsb
+                    && scp.PeerIp is { Length: > 0 } confirmIp)
+                {
+                    try
+                    {
+                        PhoneConfirmRequested?.Invoke(confirmIp);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.Exception("ONet", ex, $"PhoneConfirmRequested（{confirmIp}）处理失败");
+                    }
+                }
+
                 return;
             }
 

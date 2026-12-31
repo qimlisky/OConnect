@@ -66,14 +66,13 @@
     <None Remove="Assets\notice.wav" />
     <Resource Include="Assets\notice.wav" />
 
-    <!-- WinUI 同款文件类型图标：从 winui3APP\Assets\FileIcons 原样带过来，
-         由 FileIconConverter 按扩展名取，右栏不再统一画 Segoe 文档字形。 -->
+    <!-- 由 FileIconConverter 按扩展名取，右栏不再统一画 Segoe 文档字形。 -->
     <None Remove="Assets\FileIcons\*.png" />
     <Resource Include="Assets\FileIcons\*.png" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- scrcpy 投屏工具：和 WinUI 版一致，从仓库根 tools\scrcpy 拷到输出目录 tools\scrcpy。
+    <!-- scrcpy 投屏工具：从仓库根 tools\scrcpy 拷到输出目录 tools\scrcpy。
          ScrcpyService 默认按 程序目录\tools\scrcpy\scrcpy.exe 查找；二进制不进 git。 -->
     <None Include="..\..\..\tools\scrcpy\*"
           Link="tools\scrcpy\%(Filename)%(Extension)"

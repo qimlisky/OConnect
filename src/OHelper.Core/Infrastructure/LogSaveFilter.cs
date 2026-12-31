@@ -44,7 +44,10 @@ public sealed class LogSaveFilter
 
         // 程序自身健康（卡顿/慢动作/异常/崩溃）也永远留证据：用户在设置页勾哪几类日志，
         // 都不该把「程序为什么卡、为什么崩」一起勾掉（2026-11-27）。
-        if (category is "Health" or "Crash")
+        // 连接链路（信任判断、自动/手动拨号、连接结果、设备增删）同样常开：量很小，
+        // 却是排查「为什么自动连/为什么连不上」的关键证据（2026-12-31）。
+        // Discovery 不常开：AD/广播/SSDP 细节默认全部降到 Debug，避免刷屏。
+        if (category is "Health" or "Crash" or "Trust" or "Session" or "Device")
         {
             return true;
         }

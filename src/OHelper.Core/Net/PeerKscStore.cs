@@ -110,6 +110,26 @@ public sealed class PeerKscStore
         }
     }
 
+    /// <summary>删除该对端的 KSC 记录（“忘记设备”时清理，下次配对重新生成）。</summary>
+    public bool Remove(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (!_peers.Remove(Normalize(deviceId)))
+            {
+                return false;
+            }
+
+            Save();
+            return true;
+        }
+    }
+
     /// <summary>记「手机接受过这台 PC」—— 之后重连走 reconnect 文本、不再要授权。</summary>
     public void MarkConfirmed(string deviceId)
     {

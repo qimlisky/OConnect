@@ -143,12 +143,12 @@ public sealed class DeviceListViewModel : ObservableObject
             if (_host.Discovery.IsRunning)
             {
                 await _host.Discovery.StopAsync();
-                _host.Log.Info("Discovery", "用户停止搜索");
+                _host.Log.Debug("Discovery", "用户停止搜索");
             }
             else
             {
                 await Task.Run(() => _host.Discovery.Start());
-                _host.Log.Info("Discovery", "用户开始搜索");
+                _host.Log.Debug("Discovery", "用户开始搜索");
             }
         }
         catch (Exception ex)
@@ -197,7 +197,7 @@ public sealed class DeviceListViewModel : ObservableObject
         try
         {
             Clipboard.SetText($"http://{LocalAddress}/");
-            _host.Log.Info("Device", $"已复制本机地址 http://{LocalAddress}/");
+            _host.Log.Debug("Device", $"已复制本机地址 http://{LocalAddress}/");
         }
         catch (Exception ex)
         {
@@ -227,7 +227,7 @@ public sealed class DeviceListViewModel : ObservableObject
             SetError(string.Empty);
             _host.ResumeDevice(device.Address);
             _host.Discovery.ReconnectNow(device.Address, "用户点了连接");
-            _host.Log.Info("Device", $"向 {device.EndpointText} 发起连接");
+            _host.Log.Debug("Device", $"向 {device.EndpointText} 发起连接");
         }
         catch (Exception ex)
         {
@@ -246,7 +246,7 @@ public sealed class DeviceListViewModel : ObservableObject
         try
         {
             Clipboard.SetText(device.EndpointText);
-            _host.Log.Info("Device", $"已复制设备地址 {device.EndpointText}");
+            _host.Log.Debug("Device", $"已复制设备地址 {device.EndpointText}");
         }
         catch (Exception ex)
         {
@@ -263,14 +263,7 @@ public sealed class DeviceListViewModel : ObservableObject
 
         try
         {
-            if (device.IsConnected)
-            {
-                // 忘记 = 断开 + 移出列表：链路也要真断，否则设备没了连接还挂着。
-                _host.DisconnectDevice(device);
-            }
-
-            _host.Devices.Remove(device.Id);
-            _host.Log.Info("Device", $"已忘记设备 {LogSensitive.Text(device.DisplayName)}");
+            _host.ForgetDevice(device);
             Reload();
         }
         catch (Exception ex)

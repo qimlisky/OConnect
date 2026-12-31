@@ -257,7 +257,7 @@ public sealed class TrustedDeviceStore
 
         if (isNewTrust)
         {
-            _log.Info("Trust", $"已信任设备 {Describe(snapshot)} —— 之后它的投屏会直接开窗，不再询问");
+            _log.Debug("Trust", $"已信任设备 {Describe(snapshot)}");
         }
 
         return snapshot;
@@ -323,6 +323,32 @@ public sealed class TrustedDeviceStore
 
         _log.Info("Trust", $"已取消信任设备 {Describe(snapshot)} —— 下次投屏会重新询问");
 
+        return true;
+    }
+
+    /// <summary>从信任名单中彻底删除一条记录（“忘记设备”用，之后不会再自动连接）。</summary>
+    public bool Remove(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return false;
+        }
+
+        Entry? snapshot;
+        lock (_gate)
+        {
+            var index = _entries.FindIndex(e => string.Equals(e.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                return false;
+            }
+
+            snapshot = Clone(_entries[index]);
+            _entries.RemoveAt(index);
+            SaveLocked();
+        }
+
+        _log.Debug("Trust", $"已从信任名单移除设备 {Describe(snapshot)}");
         return true;
     }
 
@@ -429,7 +455,7 @@ public sealed class TrustedDeviceStore
             var trusted = _entries.Count(e => e.IsTrusted);
             if (_entries.Count > 0)
             {
-                _log.Info("Trust", $"已加载受信任设备名单：{_entries.Count} 台见过 / {trusted} 台已信任");
+                _log.Debug("Trust", $"已加载受信任设备名单：{_entries.Count} 台见过 / {trusted} 台已信任");
             }
 
             if (migratedFromPlaintext)

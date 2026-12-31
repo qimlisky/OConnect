@@ -153,7 +153,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         if (ip.Length > 0)
         {
             _userDisconnected[ip] = 0;
-            _log.Info("Discovery", $"已暂停对 {ip} 的自动连接（用户断开；点「连接」恢复）");
+            _log.Info("Session", $"暂停自动连接：{ip}（用户断开/忘记；点「连接」恢复）");
         }
     }
 
@@ -163,7 +163,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         var ip = PeerAddress.Normalize(address);
         if (ip.Length > 0 && _userDisconnected.TryRemove(ip, out _))
         {
-            _log.Info("Discovery", $"恢复对 {ip} 的自动连接");
+            _log.Info("Session", $"恢复自动连接：{ip}");
         }
     }
 
@@ -184,7 +184,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             return;
         }
 
-        _log.Info("Discovery", $"初始化完成 —— 补发初始化期间压住的拨号 {target.Address}:{target.Port}");
+        _log.Debug("Discovery", $"初始化完成 —— 补发初始化期间压住的拨号 {target.Address}:{target.Port}");
         KickAutoConnect(target.Address, target.Port, target.DeviceId, target.Reason, target.Manual);
     }
 
@@ -225,7 +225,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _rejectedUntil.TryRemove(device.Address, out _);
         _nextConnectAt.TryRemove(device.Address, out _);
 
-        _log.Info("Discovery", $"立刻重拨 {device.Address}:{device.Port}（{reason ?? "会话重建"}）");
+        _log.Debug("Discovery", $"立刻重拨 {device.Address}:{device.Port}（{reason ?? "会话重建"}）");
         KickAutoConnect(device.Address, device.Port, device.Id, reason ?? "会话重建", manual: true);
     }
 
@@ -299,7 +299,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                                                     && !d.IsPhone).ToList())
         {
             _store.Remove(stale.Id);
-            _log.Info("Discovery", $"清理历史 SSDP 误登记设备：{stale.Name} @ {stale.Address}");
+            _log.Debug("Discovery", $"清理历史 SSDP 误登记设备：{stale.Name} @ {stale.Address}");
         }
 
         StartMdns();
@@ -313,7 +313,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _sweepLoop = Task.Run(() => SweepLoopAsync(_cts.Token));
 
         StatusChanged?.Invoke(this, "正在搜索附近设备…");
-        _log.Info("Discovery", $"已开始设备发现（mDNS / SSDP / UDP {BeaconPort} / adb）");
+        _log.Debug("Discovery", $"已开始设备发现（mDNS / SSDP / UDP {BeaconPort} / adb）");
 
         _ = RefreshAsync();
     }
@@ -390,7 +390,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _sweep = null;
 
         StatusChanged?.Invoke(this, "已停止搜索");
-        _log.Info("Discovery", "设备发现已停止");
+        _log.Debug("Discovery", "设备发现已停止");
     }
 
     /// <summary>手动刷新：adb 扫描 + 探测已知设备 + 立刻广播一次。</summary>
@@ -589,7 +589,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
 
                 if (answered > 0)
                 {
-                    _log.Info(
+                    _log.Debug(
                         "Discovery",
                         $"跨网段扫描：{cidrs.Count} 个网段 / {targets.Count} 个候选，{answered} 个应答");
                 }
@@ -662,7 +662,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                      && _foreignAdLogged.TryAdd(observation.DeviceId, 0))
             {
                 // 每台非手机设备只提示一次，否则每 20s 刷一条
-                _log.Info("Discovery", $"忽略 {observation.DeviceId} 广播的 AD={observation.AccountDigest}"
+                _log.Debug("Discovery", $"忽略 {observation.DeviceId} 广播的 AD={observation.AccountDigest}"
                                        + "（非手机来源；采用它会把我们自己的账号摘要顶掉）");
             }
         }
@@ -690,7 +690,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                    + $"（DT={observation.DeviceType}，数据端口 {observation.DataPort}）";
         if (firstTime)
         {
-            _log.Info("Discovery", line);
+            _log.Debug("Discovery", line);
         }
         else
         {
@@ -719,7 +719,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 && !string.Equals(observation.AccountDigest, mine, StringComparison.OrdinalIgnoreCase)
                 && _foreignAdLogged.TryAdd(observation.DeviceId, 0))
             {
-                _log.Info("Discovery", $"{observation.Name} @ {observation.Address} 的 AD="
+                _log.Debug("Discovery", $"{observation.Name} @ {observation.Address} 的 AD="
                                        + $"{observation.AccountDigest} 与全局的 {mine} 不同"
                                        + " —— 单播给它时带它自己的值，照常拨号");
             }
@@ -764,7 +764,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
 
             if (_notPhoneSkipped.TryAdd(skipKey, 0))
             {
-                _log.Info("Discovery", $"SENSELESS-ACK（{observation.Address}）来自 DT={observation.DeviceType}"
+                _log.Debug("Discovery", $"SENSELESS-ACK（{observation.Address}）来自 DT={observation.DeviceType}"
                                        + "（不是手机），已忽略 —— 只拨 DT=8 的设备");
             }
 
@@ -776,7 +776,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _rejectedUntil.TryRemove(address, out _);
         _nextConnectAt.TryRemove(address, out _);
 
-        _log.Info("Discovery", $"SENSELESS-ACK（{address}）—— 已清拨号退避"
+        _log.Debug("Discovery", $"SENSELESS-ACK（{address}）—— 已清拨号退避"
                                + (fails > 0 ? $"（原失败计数 {fails}）" : string.Empty));
 
         // 无感连接模式下照常由 PC 主动拨号（手机端不支持主动回连），有感连接模式下会被开关拦掉。
@@ -830,7 +830,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         {
             if (_selfSkipped.TryAdd(PeerAddress.Normalize(address), 0))
             {
-                _log.Info("Discovery", $"跳过 {address}:{port} —— 这是本机自己的地址"
+                _log.Debug("Discovery", $"跳过 {address}:{port} —— 这是本机自己的地址"
                                        + $"（{Environment.MachineName}），不能拨自己");
             }
 
@@ -882,7 +882,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 if (!_gateLogged)
                 {
                     _gateLogged = true;
-                    _log.Info("Discovery", $"发现 {address}:{port}，但程序还在初始化 —— 先不拨号，"
+                    _log.Debug("Discovery", $"发现 {address}:{port}，但程序还在初始化 —— 先不拨号，"
                                           + "UI 就绪后立刻补拨（避免建窗口与首帧布局撞在一起）");
                 }
 
@@ -924,6 +924,14 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             || (DataBus?.HasActivePeer ?? false))
         {
             _log.Debug("Discovery", $"已有活动连接/会话（主通道/ODMF/DataBus 之一），跳过主动拨号（{address}:{port}）");
+            return;
+        }
+
+        // 任务可能是在「用户点忘记/断开」之前排进来的，真正拨号前再确认一次，
+        // 避免忘记设备后仍被一个已排队的自动拨号重新连上（2026-12-31）。
+        if (!manual && _userDisconnected.ContainsKey(PeerAddress.Normalize(address)))
+        {
+            _log.Info("Session", $"跳过自动拨号 {address}:{port} —— 用户已忘记/断开该设备，等用户点「连接」");
             return;
         }
 
@@ -987,10 +995,10 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 }
             }
 
-            _log.Info("Discovery", $"主动连接手机 {address}:{port}"
-                                   + (linkType >= 0 ? $"（声明 linkType={linkType}）" : string.Empty)
-                                   + (string.IsNullOrEmpty(reason) ? "（手机不会自己连过来，官方也是 PC 拨）"
-                                                                  : $"（触发：{reason}）"));
+            _log.Info("Session", $"开始连接 {address}:{port}"
+                                   + $"（{(manual ? "手动" : "无感自动")}"
+                                   + (linkType >= 0 ? $"，linkType={linkType}）" : "）")
+                                   + (string.IsNullOrEmpty(reason) ? string.Empty : $"（触发：{reason}）"));
             var ok = await onet.ConnectPeerAsync(address, port, deviceId, linkType: linkType).ConfigureAwait(false);
 
             if (ok)
@@ -999,7 +1007,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 //   还可能 12s 等不到 accept（见 OnetChannel.ActiveDialTimeout）。
                 //   所以**不清 _connectFails**：等真收到 accept 才清（HandleInteractAccepted）。
                 _nextConnectAt[address] = DateTimeOffset.Now.AddSeconds(30);
-                _log.Info("Discovery", $"已向 {address}:{port} 发 hello（方向位 0x30=发起方）—— 等它回 hello");
+                _log.Debug("Discovery", $"已向 {address}:{port} 发 hello（方向位 0x30=发起方）—— 等它回 hello");
             }
             else
             {
@@ -1036,13 +1044,20 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             }
 
             delaySec = pauseSec;
-            _log.Warn("Discovery", $"{address}:{port} 拨号第 {fails} 次失败（{reason}）—— "
-                                   + $"连续 {fails} 次无 accept/无应答，压 {delaySec}s 再拨（对端可能不认这台 PC，别再刷屏）");
+            _log.Warn("Session", $"拨号持续失败：{address}:{port}（{reason}，第 {fails} 次）—— {delaySec}s 后再试");
         }
         else
         {
             delaySec = Math.Min(300, 5 * (1 << Math.Min(fails - 1, 6)));
-            _log.Info("Discovery", $"{address}:{port} 拨号失败（{reason}，第 {fails} 次），{delaySec}s 后再试");
+            if (fails == 1)
+            {
+                // 普通问题第一次就留一条 Warn 方便发现；后续重试降 Debug，避免退避期间反复写日志。
+                _log.Warn("Session", $"拨号失败：{address}:{port}（{reason}），{delaySec}s 后重试");
+            }
+            else
+            {
+                _log.Debug("Discovery", $"{address}:{port} 拨号失败（{reason}，第 {fails} 次），{delaySec}s 后再试");
+            }
         }
 
         _nextConnectAt[address] = DateTimeOffset.Now.AddSeconds(delaySec);
@@ -1059,7 +1074,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     {
         _rejectedUntil[address] = DateTimeOffset.Now.AddSeconds(60);
         var fails = _connectFails.AddOrUpdate(address, 1, (_, n) => n + 1);
-        _log.Warn("Discovery", $"{address} 被对端拒绝（已有 accept 连接或 reject，第 {fails} 次）—— 60s 内不再主动拨");
+        _log.Warn("Session", $"{address} 被对端拒绝（第 {fails} 次）—— 60s 内不再主动拨");
     }
 
     /// <summary>主动方向 interact hello 收到 accept：清失败计数，恢复正常节流。</summary>
@@ -1080,7 +1095,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             _scp?.SetGlobalDigest(adopted!);
         }
 
-        _log.Info("Discovery", $"{address} 已认这台 PC（accept）—— 清除拨号失败计数，全局 AD 跟随这台");
+        _log.Debug("Discovery", $"{address} 已认这台 PC（accept）—— 清除拨号失败计数，全局 AD 跟随这台");
     }
 
     /// <summary>由 InstanceId 派生 12 位 hex 的 PDID（ONet 的设备 id 是 6 字节）。</summary>
@@ -1143,7 +1158,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         {
             if (_ssdpIgnored.TryAdd(id, 0))
             {
-                _log.Info("Discovery", $"SSDP 忽略 {observation.SourceAddress}"
+                _log.Debug("Discovery", $"SSDP 忽略 {observation.SourceAddress}"
                                        + $"（SERVER={Shorten(observation.Server)}，不是手机）");
             }
 
@@ -1212,7 +1227,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             _beaconClient.Client.Bind(new IPEndPoint(IPAddress.Any, BeaconPort));
 
             _ = Task.Run(() => BeaconReceiveLoopAsync(ct), ct);
-            _log.Info("Discovery", $"OHelper 广播已监听 UDP {BeaconPort}");
+            _log.Debug("Discovery", $"OHelper 广播已监听 UDP {BeaconPort}");
         }
         catch (Exception ex)
         {

@@ -170,7 +170,7 @@ public sealed class AccountDigestCache
 
                 if (switched)
                 {
-                    _log.Info("Discovery",
+                    _log.Debug("Discovery",
                         $"设备 {key} 的同账号摘要 AD 变了：{previous} → {value}"
                         + (takeOver ? "（它就是当前主账号，全局值已跟着换）" : "（另一台设备/另一个账号，只更新它自己那一槽）")
                         + " —— 换账号后 SENSELESS/ANNOUNCE 必须带新值，否则对端按 different account_digest 丢弃");
@@ -196,7 +196,7 @@ public sealed class AccountDigestCache
 
             Save();
 
-            _log.Info("Discovery",
+            _log.Debug("Discovery",
                 $"学到同账号摘要 AD={value}（设备 {key}，地址 {address ?? "?"}"
                 + (adopted ? "，已作为全局值" : "，仅用于单播给这台设备") + "）");
             return adopted;
@@ -237,7 +237,7 @@ public sealed class AccountDigestCache
             Current = entry.Digest;
             CurrentDeviceId = entry.DeviceId;
             Save();
-            _log.Info("Discovery", $"当前主账号摘要切到 AD={entry.Digest}（设备 {entry.DeviceId} 已 accept）");
+            _log.Debug("Discovery", $"当前主账号摘要切到 AD={entry.Digest}（设备 {entry.DeviceId} 已 accept）");
         }
     }
 
@@ -375,7 +375,7 @@ public sealed class AccountDigestCache
                     CurrentDeviceId = _entries.Keys.FirstOrDefault();
                 }
 
-                _log.Info("Discovery",
+                _log.Debug("Discovery",
                     $"读到 {_entries.Count} 条已学到的同账号摘要（全局 {Current ?? "空"}，"
                     + $"主设备 {CurrentDeviceId ?? "?"}）—— 换过账号的条目已各自独立保存");
                 return;
@@ -406,7 +406,7 @@ public sealed class AccountDigestCache
             Current = legacy;
             CurrentDeviceId = legacyDevice;
 
-            _log.Info("Discovery", $"读到上次学到的同账号摘要 AD={legacy}（来源 {legacyDevice}，旧格式单条）");
+            _log.Debug("Discovery", $"读到上次学到的同账号摘要 AD={legacy}（来源 {legacyDevice}，旧格式单条）");
         }
         catch (Exception ex)
         {

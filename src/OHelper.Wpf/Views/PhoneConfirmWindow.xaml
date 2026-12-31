@@ -1,0 +1,59 @@
+<!--
+    电脑发起连接后，手机端弹出授权确认时的电脑端提示框。
+    和 ConfirmWindow / ConnectApprovalWindow 同一套圆角样式，非模态、不抢焦点到阻塞主流程。
+-->
+<Window x:Class="OHelper.Wpf.Views.PhoneConfirmWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="请在手机上确认连接 · OHelper"
+        Width="360" SizeToContent="Height"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        WindowStartupLocation="CenterScreen"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Grayscale"
+        FontFamily="{StaticResource UiFontFamily}" FontSize="13">
+
+    <Grid Margin="8">
+        <Border Background="{DynamicResource WindowBgBrush}"
+                BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
+                CornerRadius="10">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28" />
+            </Border.Effect>
+        </Border>
+
+        <Border Background="{DynamicResource WindowBgBrush}"
+                BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="18,14,18,12">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <Border Width="30" Height="30" CornerRadius="15"
+                            Background="{DynamicResource AccentSoftBrush}"
+                            VerticalAlignment="Center">
+                        <TextBlock Text="&#xE946;"
+                                   FontFamily="{StaticResource IconFontFamily}" FontSize="15"
+                                   Foreground="{DynamicResource AccentBrush}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock x:Name="TitleText" Text="请在手机上确认连接"
+                               Margin="10,0,0,0" FontSize="15" FontWeight="SemiBold"
+                               VerticalAlignment="Center" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                </StackPanel>
+
+                <TextBlock x:Name="MessageText" Margin="40,8,0,0" TextWrapping="Wrap"
+                           LineHeight="19" Foreground="{DynamicResource TextSecondaryBrush}" />
+
+                <TextBlock Margin="40,4,0,0" FontSize="12" TextWrapping="Wrap"
+                           Foreground="{DynamicResource TextTertiaryBrush}"
+                           Text="完成手机确认后，电脑会自动继续连接。" />
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                    <Button Content="知道了" Style="{StaticResource AccentButton}"
+                            MinWidth="76" Click="OnClose" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
