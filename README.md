@@ -40,14 +40,14 @@ arm64版本还没优化，等有人提了再说吧
 | --- | --- |
 | 设备发现与连接 | 局域网发现 / 刷新 / 连接 / 断开 / 复制地址 / 忘记设备 |
 | 文件浏览与传输 | 官方 `file.*` 协议：一级菜单、目录、分类、相册；上传 / 下载 / 新建 / 重命名 / 删除 / 队列；预览、拖拽上传 |
-| 通知中心 | 通知列表（含应用图标）、按应用静音、浮层与气泡、提示音、存量通知三档 |
+| 通知中心 | 通知列表（含应用图标）、按应用过滤 / 静音、弹出样式与停留时间、提示音、连接前存量通知；相关设置统一在「通知」页内 |
 | 剪贴板同步 | 双向（手机 ↔ PC），走官方 AF 通道 |
 | 投屏 | 官方 ODMF(7236) + FFmpeg H.264 软解，独立投屏窗口 |
 | scrcpy | 设备 / 应用列表、虚拟屏、参数、命令行、启动 / 停止（独立栏目） |
 | 耳机 | 华为 / OPPO / Redmi / 演示模式：电量、降噪、EQ、查找、多设备 |
 | 快捷面板 | 设备行 + 状态灯 + 投屏卡 + 应用投屏 + 3×2 宫格 + 耳机页 + 字幕 |
 | 托盘 | 两枚图标：主程序（双击开主窗）+ 快捷面板（双击开关面板），右键菜单、Explorer 重启后重挂 |
-| 日志 / 设置 | 级别筛选、导出 zip 诊断包；主题、托盘、开机自启、数据位置、通知策略、端口占用 |
+| 日志 / 设置 | 级别筛选、导出 zip 诊断包；主题、托盘、开机自启、数据位置、端口占用（通知策略在「通知」页内设置） |
 
 ---
 
@@ -122,7 +122,8 @@ docs/                开发约定、排障手册、文件页说明、已知限�
 全文见 [`LICENSE`](LICENSE)，第三方组件与来源声明见 [`NOTICE`](NOTICE)。
 
 - 界面图标（`src/OHelper.Wpf/Themes/ArkeIcons.xaml`）来自 [**Arke**](https://github.com/Koimsurai/Arke)（Koimsurai，AGPL-3.0-only），
-  调色板与尺寸刻度参考其 `crates/ui/src/theme.rs`；
+  调色板与尺寸刻度参考其 `crates/ui/src/theme.rs`；浅 / 深色配色角色、侧栏选中态与通知卡片列表风格另参考
+  [**xiaomi-interconnect**](https://github.com/YunZiA/xiaomi-interconnect)（YunZiA，AGPL-3.0）；
 - `src/OHelper.Wpf/Earbuds/` 的设备层移植自同作者的 [**TwsController**](https://github.com/qimlisky/TwsController)（GPL-3.0），
   Redmi 协议部分参考 [**MiBudsController**](https://github.com/FallenLeeee/MiBudsController)（FallenLeeee，MIT）；
 - [**libheif**](https://github.com/strukturag/libheif)（LGPL-3.0）与 [**FFmpeg**](https://ffmpeg.org) 的声明见 `third_party/` 各自目录下的 `NOTICE.md`。

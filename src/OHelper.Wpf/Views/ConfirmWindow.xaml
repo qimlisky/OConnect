@@ -16,7 +16,7 @@
         FontFamily="{StaticResource UiFontFamily}" FontSize="13">
 
     <Grid Margin="8">
-        <Border Background="{DynamicResource WindowBgBrush}"
+        <Border Background="{DynamicResource FlyoutBrush}"
                 BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
                 CornerRadius="10">
             <Border.Effect>
@@ -24,7 +24,7 @@
             </Border.Effect>
         </Border>
 
-        <Border Background="{DynamicResource WindowBgBrush}"
+        <Border Background="{DynamicResource FlyoutBrush}"
                 BorderBrush="{DynamicResource WindowStrokeBrush}" BorderThickness="1"
                 CornerRadius="10" Padding="18,14,18,12">
             <StackPanel>

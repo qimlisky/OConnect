@@ -10,9 +10,10 @@
 
     <!--
         设置页 —— 数据接 Core 的 SettingsService。
-        2026-12-15 按使用频率重排（用户拍板）：
-        ①连接与设备 ②文件与传输 ③通知 ④剪贴板 ⑤外观与启动 ⑥数据与日志 → 诊断（收起）→ 关于。
-        逻辑：①②是「为了用」，③④⑤是「设一次」，⑥是「查问题」；
+        2027-01-01 按使用频率和 MIUIX 分组重排：
+        外观与启动 → 通知入口 → 连接与设备 → 文件与传输 → 剪贴板 → 数据与日志 → 诊断（收起）→ 关于。
+        通知的接收、样式、提示音、存量通知已统一迁到「通知」页，这里只留跳转入口。
+        上方常用组为外观/连接/文件；剪贴板、数据、诊断为按需项；关于固定最后。
         细节项（提示音/弹出时长、日志类别、局域网端口）收进 Expander，首屏只留常动项。
         没有实现能力的项禁用并写明原因，不做假开关。
     -->
@@ -21,6 +22,15 @@
         <Style x:Key="SettingLabel" TargetType="TextBlock">
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="FontSize" Value="13" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+
+        <!-- 卡片内的次级分组分隔线：只做弱提示，不抢标题层级。 -->
+        <Style x:Key="CardDivider" TargetType="Border">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Background" Value="{DynamicResource DividerBrush}" />
+            <Setter Property="Margin" Value="0,14,0,12" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
         </Style>
         <Style x:Key="SpinChevron" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
@@ -35,15 +45,15 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
 
-        <!-- 左侧“快速跳转”目录项：紧凑但保持可读 -->
+        <!-- 左侧“快速跳转”目录项：低对比静态文字，悬停加深，选中感留给内容标题。 -->
         <Style x:Key="TocButton" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="6,4" />
-            <Setter Property="Margin" Value="0,0,0,1" />
+            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="Margin" Value="0,0,0,2" />
             <Setter Property="HorizontalContentAlignment" Value="Left" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
@@ -56,7 +66,7 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource CardHoverBrush}" />
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource ControlHoverBrush}" />
                                 <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
@@ -66,6 +76,14 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+
+        <!-- 目录分组标题：11px 已登记，使用三级文字色，弱于可点击项。 -->
+        <Style x:Key="TocGroupLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextTertiaryBrush}" />
+            <Setter Property="Margin" Value="8,4,8,4" />
         </Style>
     </UserControl.Resources>
 
@@ -89,366 +107,39 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- 左侧固定“快速跳转”：只放章节标题，点击滚到对应设置卡片 -->
-            <Border Grid.Column="0" Style="{StaticResource Card}" Width="108"
-                    Margin="0,0,8,12" Padding="6,5" VerticalAlignment="Top">
+            <!-- 左侧固定“快速跳转”：分组标题 + 章节入口，点击滚到对应设置卡片 -->
+            <Border Grid.Column="0" Style="{StaticResource Card}" Width="124"
+                    Margin="0,0,12,12" Padding="8,8,8,8" VerticalAlignment="Top">
                 <StackPanel>
+                    <TextBlock Text="常用" Style="{StaticResource TocGroupLabel}" />
+                    <Button Content="外观与启动" Style="{StaticResource TocButton}"
+                            Click="OnJumpToSection" Tag="SectionAppearance" />
                     <Button Content="连接与设备" Style="{StaticResource TocButton}"
                             Click="OnJumpToSection" Tag="SectionConnection" />
                     <Button Content="文件与传输" Style="{StaticResource TocButton}"
                             Click="OnJumpToSection" Tag="SectionFiles" />
-                    <Button Content="通知" Style="{StaticResource TocButton}"
-                            Click="OnJumpToSection" Tag="SectionNotifications" />
+
+                    <Border Height="1" Background="{DynamicResource DividerBrush}"
+                            Margin="8,8,8,6" SnapsToDevicePixels="True" />
+                    <TextBlock Text="更多" Style="{StaticResource TocGroupLabel}" />
                     <Button Content="剪贴板" Style="{StaticResource TocButton}"
                             Click="OnJumpToSection" Tag="SectionClipboard" />
-                    <Button Content="外观与启动" Style="{StaticResource TocButton}"
-                            Click="OnJumpToSection" Tag="SectionAppearance" />
                     <Button Content="数据与日志" Style="{StaticResource TocButton}"
                             Click="OnJumpToSection" Tag="SectionData" />
                     <Button Content="诊断与端口" Style="{StaticResource TocButton}"
                             Click="OnJumpToSection" Tag="SectionDiagnostics" />
+
+                    <Border Height="1" Background="{DynamicResource DividerBrush}"
+                            Margin="8,8,8,6" SnapsToDevicePixels="True" />
                     <Button Content="关于" Style="{StaticResource TocButton}"
                             Click="OnJumpToSection" Tag="SectionAbout" />
                 </StackPanel>
             </Border>
 
             <ScrollViewer Grid.Column="1" x:Name="PageScroll" VerticalScrollBarVisibility="Auto">
-            <StackPanel Margin="0,0,4,12">
+            <StackPanel Margin="0,0,4,12" MaxWidth="760" HorizontalAlignment="Stretch">
 
-                <!-- ① 连接与设备：换手机/换网络时会碰的项 + 设备信任（原「安全与信任」并入——信任本来就是设备的事） -->
-                <Border x:Name="SectionConnection" Style="{StaticResource Card}" Margin="0,0,0,12">
-                    <StackPanel>
-                        <TextBlock Text="连接与设备" Style="{StaticResource SectionTitle}" />
-
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="96" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="设备名称" Style="{StaticResource SettingLabel}" />
-                            <TextBox Grid.Column="1" Style="{StaticResource InputBox}" MaxWidth="320"
-                                     HorizontalAlignment="Left"
-                                     Text="{Binding DeviceName, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                        </Grid>
-
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="96" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="连接方式" Style="{StaticResource SettingLabel}" VerticalAlignment="Center" />
-                            <ComboBox Grid.Column="1" Style="{StaticResource Select}"
-                                      ItemContainerStyle="{StaticResource SelectItem}"
-                                      MaxWidth="320" HorizontalAlignment="Left"
-                                      SelectedIndex="{Binding ConnectionModeIndex, Mode=TwoWay}">
-                                <ComboBoxItem Content="无感连接（默认，只自动连接已信任设备）" />
-                                <ComboBoxItem Content="有感连接（仅在设备页手动连接）" />
-                            </ComboBox>
-                        </Grid>
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,10"
-                                   Text="无感连接：自动发现并列出设备，但只自动连接已信任设备；第一次请在设备页手动选择手机，在电脑上确认身份并选择“允许并记住”，之后同一设备同地址自动重连。有感连接：不自动拨号，只在设备页手动选择设备或输入 IP 连接。" />
-
-                        <CheckBox Content="启动后自动搜索设备" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding AutoStartDiscovery, Mode=TwoWay}" />
-                        <CheckBox Content="自动扫描已连接的耳机" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding AutoScanEarbuds, Mode=TwoWay}" Margin="0,8,0,4" />
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                   Text="默认开启。每 3 秒检查一次 Windows 蓝牙里已连接的受支持耳机，发现后自动接管；连接后是否弹出快捷面板的精简耳机卡，在快捷面板耳机页的齿轮菜单里控制（默认开启）。" />
-
-                        <CheckBox Content="启动投屏前先确认一次（本机）" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding RequireCastApproval, Mode=TwoWay}" Margin="0,0,0,6" />
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                   Text="投屏由本机主动发起：勾上后，投屏页和快捷面板的应用投屏都会先弹确认，再启动 scrcpy。下面的受信任设备是设备白名单，与此开关无关。" />
-
-                        <TextBlock Text="受信任的设备" FontWeight="SemiBold" Margin="0,10,0,0" />
-                        <TextBlock Text="{Binding TrustedEmptyText}" FontSize="12"
-                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Visibility" Value="Visible" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding HasTrustedDevices}" Value="True">
-                                            <Setter Property="Visibility" Value="Collapsed" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
-                        <ItemsControl ItemsSource="{Binding TrustedDevices}" Margin="0,4,0,0">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding}" FontSize="12"
-                                               Foreground="{DynamicResource TextSecondaryBrush}"
-                                               TextTrimming="CharacterEllipsis" Margin="0,0,0,2" />
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </StackPanel>
-                </Border>
-
-                <!-- ② 文件与传输：目录是用得最勤的设置；局域网开放有安全含义，说明用危险色 -->
-                <Border x:Name="SectionFiles" Style="{StaticResource Card}" Margin="0,0,0,12">
-                    <StackPanel>
-                        <TextBlock Text="文件与传输" Style="{StaticResource SectionTitle}" />
-
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="96" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="共享目录" Style="{StaticResource SettingLabel}" />
-                            <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Margin="0,0,12,0"
-                                     Text="{Binding SharedFolder, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                            <Button Grid.Column="2" Content="打开" Style="{StaticResource GhostButton}"
-                                    Command="{Binding OpenSharedFolderCommand}" />
-                        </Grid>
-
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="96" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="下载目录" Style="{StaticResource SettingLabel}" />
-                            <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Margin="0,0,12,0"
-                                     Text="{Binding DownloadFolder, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                            <Button Grid.Column="2" Content="打开" Style="{StaticResource GhostButton}"
-                                    Command="{Binding OpenDownloadFolderCommand}" />
-                        </Grid>
-
-                        <CheckBox Content="右键「发送到」菜单显示「OHelper 发送到手机」"
-                                  Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding EnableSendToMenu, Mode=TwoWay}" Margin="0,0,0,6" />
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                   Text="默认关闭。开启后，在资源管理器里右键文件或文件夹 → 发送到 → OHelper 发送到手机，即可发给已连接的手机；关闭后自动移除该菜单项。" />
-
-                        <CheckBox Content="允许局域网内其它设备访问（功能已停用）"
-                                  Style="{StaticResource Toggle}" IsEnabled="False"
-                                  IsChecked="{Binding AllowLanAccess, Mode=TwoWay}" Margin="0,0,0,6" />
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                   Foreground="{DynamicResource DangerBrush}"
-                                   Text="该端口没有密码校验，现已整体停用：本程序不监听局域网 HTTP 端口。手机连接、投屏、文件传输、剪贴板与通知同步不受影响。" />
-
-                        <Expander HorizontalAlignment="Stretch" IsExpanded="False">
-                            <Expander.Header>
-                                <TextBlock Text="高级：局域网服务端口" Style="{StaticResource SettingLabel}" />
-                            </Expander.Header>
-                            <StackPanel Margin="0,8,0,0">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="端口" Style="{StaticResource SettingLabel}" />
-                                    <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Width="150"
-                                             HorizontalAlignment="Left" IsEnabled="False"
-                                             Text="{Binding LanPort, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                                    <Button Grid.Column="2" Content="重启局域网服务"
-                                            Style="{StaticResource GhostButton}" IsEnabled="False"
-                                            Command="{Binding RestartLanCommand}" />
-                                </Grid>
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                           Text="0 = 由系统分配。改端口后必须重启服务才生效；其它设备要按新端口访问。" />
-                            </StackPanel>
-                        </Expander>
-                    </StackPanel>
-                </Border>
-
-                <!-- ③ 通知：先开关与样式，再按样式显示停留时间；自绘外观收进 Expander，提示音和存量通知在下面 -->
-                <Border x:Name="SectionNotifications" Style="{StaticResource Card}" Margin="0,0,0,12">
-                    <StackPanel>
-                        <TextBlock Text="通知" Style="{StaticResource SectionTitle}" />
-
-                        <CheckBox Content="接收手机通知（已连接的手机上推来的通知会进「通知」页）"
-                                  Style="{StaticResource Toggle}" IsChecked="{Binding EnableNotificationSync, Mode=TwoWay}"
-                                  Margin="0,0,0,10" />
-
-                        <CheckBox Content="弹出提示（关掉仍会进通知列表）" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding ShowNotificationToast, Mode=TwoWay}" Margin="0,0,0,4" />
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,12"
-                                   Text="按应用筛选（黑名单 / 白名单）：到「通知」页顶部的「选择通知应用」里设置。" />
-
-                        <!-- 通知样式 -->
-                        <Grid Margin="0,0,0,4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="96" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="通知样式" Style="{StaticResource SettingLabel}" />
-                            <ComboBox Grid.Column="1" Width="260" HorizontalAlignment="Left"
-                                      Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
-                                      SelectedIndex="{Binding NoticeStyleIndex, Mode=TwoWay}">
-                                <ComboBoxItem Content="系统通知（Windows 通知中心）" />
-                                <ComboBoxItem Content="应用内浮层（自绘，带应用图标）" />
-                            </ComboBox>
-                        </Grid>
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                   Text="{Binding NoticeModeText}" />
-
-                        <!-- 停留时间：自绘只显示输入框，系统通知只显示三档选项 -->
-                        <Grid Margin="0,10,0,0"
-                              Visibility="{Binding IsOverlayToastMode, Converter={StaticResource BoolToVisibility}}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="自绘浮层停留时间（秒，2–60，可任意填）"
-                                       Style="{StaticResource SettingLabel}" />
-                            <TextBox Grid.Column="1" Width="88" Style="{StaticResource InputBox}"
-                                     TextAlignment="Center" MaxLength="2"
-                                     ToolTip="自绘浮层由程序自己控制，想停多久填多久"
-                                     Text="{Binding NoticeToastSeconds, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                        </Grid>
-
-                        <Grid Margin="0,10,0,0"
-                              Visibility="{Binding IsSystemToastMode, Converter={StaticResource BoolToVisibility}}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="系统通知停留时间（Windows 只认 5 / 15 / 30 三档）"
-                                       Style="{StaticResource SettingLabel}" />
-                            <ComboBox Grid.Column="1" Width="140" Style="{StaticResource Select}"
-                                      ItemContainerStyle="{StaticResource SelectItem}"
-                                      SelectedIndex="{Binding SystemToastSecondsIndex, Mode=TwoWay}">
-                                <ComboBoxItem Content="5 秒" />
-                                <ComboBoxItem Content="15 秒" />
-                                <ComboBoxItem Content="30 秒" />
-                            </ComboBox>
-                        </Grid>
-
-                        <!-- 自绘浮层外观：只对自绘模式生效 -->
-                        <Expander HorizontalAlignment="Stretch" IsExpanded="False" Margin="0,10,0,0"
-                                  Visibility="{Binding IsOverlayToastMode, Converter={StaticResource BoolToVisibility}}">
-                            <Expander.Header>
-                                <TextBlock Text="自绘浮层外观（全屏、背景、高度 Beta）" Style="{StaticResource SettingLabel}" />
-                            </Expander.Header>
-                            <StackPanel Margin="0,8,0,0">
-                                <!-- 全屏（玩游戏/放 PPT）时的通知行为：不弹 / 透明弹 / 照常弹 -->
-                                <TextBlock Text="全屏（玩游戏、放 PPT、看全屏视频）时"
-                                           Style="{StaticResource SettingLabel}" Margin="0,0,0,4" />
-                                <ComboBox Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
-                                          MinWidth="260" HorizontalAlignment="Left"
-                                          SelectedIndex="{Binding NoticeFullScreenMode, Mode=TwoWay}">
-                                    <ComboBoxItem Content="不弹通知（只进列表）" />
-                                    <ComboBoxItem Content="以透明方式弹出（默认）" />
-                                    <ComboBoxItem Content="和平时一样" />
-                                </ComboBox>
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,8"
-                                           Text="{Binding NoticeFullScreenModeText}" />
-
-                                <Grid Margin="0,0,0,4" IsEnabled="{Binding IsFullScreenBackdropEnabled}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="48" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="透明程度" Style="{StaticResource SettingLabel}" />
-                                    <Slider Grid.Column="1" Minimum="30" Maximum="100" TickFrequency="5"
-                                            IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                            Value="{Binding NoticeFullScreenBackdropPercent, Mode=TwoWay}"
-                                            Margin="0,0,12,0" />
-                                    <TextBlock Grid.Column="2" Text="{Binding NoticeFullScreenBackdropText}"
-                                               VerticalAlignment="Center"
-                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                </Grid>
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                           Text="30% = 很透（卡片几乎只剩一层薄底和文字），100% = 实心。拖动停手后会在这个通知真正弹出的位置（右下角）弹一条预览。" />
-
-                                <TextBlock Text="通知浮层背景（平时）" Style="{StaticResource SettingLabel}" Margin="0,0,0,4" />
-                                <ComboBox Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
-                                          MinWidth="260" HorizontalAlignment="Left"
-                                          SelectedIndex="{Binding NoticeBackdropIndex, Mode=TwoWay}">
-                                    <ComboBoxItem Content="实心（默认）" />
-                                    <ComboBoxItem Content="半透明" />
-                                    <ComboBoxItem Content="大部分透明" />
-                                </ComboBox>
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,10"
-                                           Text="{Binding NoticeBackdropText}" />
-
-                                <!-- Beta：自绘通知内容高度自适应（默认关闭，手动开启；可调最高高度） -->
-                                <CheckBox Content="自绘通知内容高度自适应（Beta）"
-                                          Style="{StaticResource Toggle}"
-                                          IsChecked="{Binding NoticeToastAutoHeightBeta, Mode=TwoWay}"
-                                          ToolTip="开启后正文不再限制 5 行，卡片按内容自动变高，但不超过下面的最高高度" />
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                           Text="关闭时沿用常规布局（标题最多 2 行、正文最多 5 行）。开启后正文按内容自动撑开，超过最高高度自动省略。" />
-
-                                <Grid Margin="0,8,0,0" IsEnabled="{Binding NoticeToastAutoHeightBeta}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="最高高度" Style="{StaticResource SettingLabel}" />
-                                    <Slider Grid.Column="1" Minimum="140" Maximum="600" TickFrequency="10"
-                                            IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                            Value="{Binding NoticeToastMaxHeight, Mode=TwoWay}"
-                                            Margin="0,0,12,0" />
-                                    <TextBlock Grid.Column="2" Text="{Binding NoticeToastMaxHeightText}"
-                                               VerticalAlignment="Center"
-                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                </Grid>
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                           Text="最高高度默认 240 DIP，比常规通知高一点；范围 140–600。拖动停手后会在右下角用长样例预览。" />
-                            </StackPanel>
-                        </Expander>
-
-                        <!-- 提示音 -->
-                        <CheckBox Content="通知响一声提示音" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding NoticeSound, Mode=TwoWay}" Margin="0,12,0,0" />
-
-                        <Grid Margin="0,8,0,6" IsEnabled="{Binding NoticeSound}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="96" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="48" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="提示音音量" Style="{StaticResource SettingLabel}" />
-                            <Slider Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="1"
-                                    IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                    Value="{Binding NoticeVolume, Mode=TwoWay}" Margin="0,0,12,0" />
-                            <TextBlock Grid.Column="2" Text="{Binding NoticeVolumeText}" VerticalAlignment="Center"
-                                       Foreground="{StaticResource TextSecondaryBrush}" />
-                            <Button Grid.Column="3" Content="试听" Style="{StaticResource GhostButton}"
-                                    Command="{Binding TestNoticeSoundCommand}" />
-                        </Grid>
-
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                   Text="系统通知（Windows Toast）使用 Windows 原生通知提示音，跟随系统声音方案和勿扰；自绘浮层使用程序自带的一声轻叮。音量滑杆只调自带的轻叮，拉到 0 时系统通知也会静音；试听始终播放自带轻叮。" />
-
-                        <TextBlock Text="连接之前的存量通知（手机连上时整份推来的那批）"
-                                   Style="{StaticResource SettingLabel}" Margin="0,0,0,4" />
-                        <ComboBox Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
-                                  MinWidth="260" HorizontalAlignment="Left"
-                                  SelectedIndex="{Binding StartupNoticeMode, Mode=TwoWay}">
-                            <ComboBoxItem Content="汇总一条（不刷屏）" />
-                            <ComboBoxItem Content="逐条弹出（最及时）" />
-                            <ComboBoxItem Content="只进列表（默认，不弹不响）" />
-                        </ComboBox>
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0"
-                                   Text="手机连上那一刻会把通知栏整份推来（之后每 10 秒还会重推一遍），那些都是连接之前就在手机上的旧通知。默认「只进列表」：它们照常进通知页，但不弹窗、不响；连接之后的新消息一律逐条弹。" />
-
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                   Text="按应用静音在「通知」页的「按应用过滤通知」里勾选；被静音的应用通知仍进列表，只是不弹浮层、不响提示音。" />
-                    </StackPanel>
-                </Border>
-
-                <!-- ④ 剪贴板 -->
-                <Border x:Name="SectionClipboard" Style="{StaticResource Card}" Margin="0,0,0,12">
-                    <StackPanel>
-                        <TextBlock Text="剪贴板" Style="{StaticResource SectionTitle}" />
-                        <CheckBox Content="电脑 ↔ 手机 剪贴板同步" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding EnableClipboardSync, Mode=TwoWay}" Margin="0,0,0,6" />
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                   Text="默认关闭。开启后，电脑与手机会双向同步剪贴板文本；关闭后双向都停止（单条上限 64K 字符）。" />
-                    </StackPanel>
-                </Border>
-
-                <!-- ⑤ 外观与启动：装好设一次的个性化项 -->
+                <!-- 外观与启动：装好设一次的个性化项 -->
                 <Border x:Name="SectionAppearance" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="外观与启动" Style="{StaticResource SectionTitle}" />
@@ -490,13 +181,13 @@
                             </ComboBox>
                         </Grid>
 
+                        <Border Style="{StaticResource CardDivider}" />
+                        <CheckBox Content="开机自动启动" Style="{StaticResource Toggle}"
+                                  IsChecked="{Binding RunAtStartup, Mode=TwoWay}" Margin="0,0,0,10" />
                         <CheckBox Content="关闭窗口时最小化到托盘" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding MinimizeToTray, Mode=TwoWay}" Margin="0,0,0,4" />
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
                                    Text="开着：关闭按钮只收起窗口，点托盘图标或左键单击托盘打开快捷面板；关掉：关闭即退出。退出走托盘菜单。" />
-
-                        <CheckBox Content="开机自动启动" Style="{StaticResource Toggle}"
-                                  IsChecked="{Binding RunAtStartup, Mode=TwoWay}" Margin="0,0,0,8" />
                         <CheckBox Content="启动时后台运行（只挂托盘，不弹主窗口）" Style="{StaticResource Toggle}"
                                   IsChecked="{Binding StartMinimized, Mode=TwoWay}" Margin="0,0,0,4" />
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
@@ -504,15 +195,187 @@
                     </StackPanel>
                 </Border>
 
-                <!-- ⑥ 数据与日志：存储位置和日志本质是一件事（都是「东西存哪、留多少」），合一 -->
+                <!-- 通知设置已迁到通知页，这里只保留入口，避免同一组开关维护两份 -->
+                <Border x:Name="SectionNotificationLink" Style="{StaticResource Card}" Margin="0,0,0,12">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="通知设置" Style="{StaticResource SectionTitle}" Margin="0,0,0,2" />
+                            <TextBlock Style="{StaticResource Caption}"
+                                       Text="接收通知、弹出样式、停留时间、提示音和连接前存量通知，已统一放到「通知」页。" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="打开通知页" Style="{StaticResource GhostButton}"
+                                VerticalAlignment="Center" Click="OnOpenNotificationSettings" />
+                    </Grid>
+                </Border>
+
+                <!-- 连接与设备：换手机/换网络时会碰的项 + 设备信任（原「安全与信任」并入——信任本来就是设备的事） -->
+                <Border x:Name="SectionConnection" Style="{StaticResource Card}" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="连接与设备" Style="{StaticResource SectionTitle}" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="96" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="设备名称" Style="{StaticResource SettingLabel}" />
+                            <TextBox Grid.Column="1" Style="{StaticResource InputBox}" MaxWidth="320"
+                                     HorizontalAlignment="Left"
+                                     Text="{Binding DeviceName, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="96" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="连接方式" Style="{StaticResource SettingLabel}" VerticalAlignment="Center" />
+                            <ComboBox Grid.Column="1" Style="{StaticResource Select}"
+                                      ItemContainerStyle="{StaticResource SelectItem}"
+                                      MaxWidth="320" HorizontalAlignment="Left"
+                                      SelectedIndex="{Binding ConnectionModeIndex, Mode=TwoWay}">
+                                <ComboBoxItem Content="无感连接（默认，只自动连接已信任设备）" />
+                                <ComboBoxItem Content="有感连接（仅在设备页手动连接）" />
+                            </ComboBox>
+                        </Grid>
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,10"
+                                   Text="无感连接：自动发现并列出设备，但只自动连接已信任设备；第一次请在设备页手动选择手机，在电脑上确认身份并选择“允许并记住”，之后同一设备同地址自动重连。有感连接：不自动拨号，只在设备页手动选择设备或输入 IP 连接。" />
+
+                        <Border Style="{StaticResource CardDivider}" />
+                        <CheckBox Content="启动后自动搜索设备" Style="{StaticResource Toggle}"
+                                  IsChecked="{Binding AutoStartDiscovery, Mode=TwoWay}" />
+                        <CheckBox Content="自动扫描已连接的耳机" Style="{StaticResource Toggle}"
+                                  IsChecked="{Binding AutoScanEarbuds, Mode=TwoWay}" Margin="0,8,0,4" />
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                   Text="默认开启。每 3 秒检查一次 Windows 蓝牙里已连接的受支持耳机，发现后自动接管；连接后是否弹出快捷面板的精简耳机卡，在快捷面板耳机页的齿轮菜单里控制（默认开启）。" />
+
+                        <CheckBox Content="启动投屏前先确认一次（本机）" Style="{StaticResource Toggle}"
+                                  IsChecked="{Binding RequireCastApproval, Mode=TwoWay}" Margin="0,0,0,6" />
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                   Text="投屏由本机主动发起：勾上后，投屏页和快捷面板的应用投屏都会先弹确认，再启动 scrcpy。下面的受信任设备是设备白名单，与此开关无关。" />
+
+                        <Border Style="{StaticResource CardDivider}" />
+                        <TextBlock Text="受信任的设备" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding TrustedEmptyText}" FontSize="12"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasTrustedDevices}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <ItemsControl ItemsSource="{Binding TrustedDevices}" Margin="0,4,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" FontSize="12"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                               TextTrimming="CharacterEllipsis" Margin="0,0,0,2" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- 文件与传输：目录是用得最勤的设置；局域网开放有安全含义，说明用危险色 -->
+                <Border x:Name="SectionFiles" Style="{StaticResource Card}" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="文件与传输" Style="{StaticResource SectionTitle}" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="96" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="共享目录" Style="{StaticResource SettingLabel}" />
+                            <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Margin="0,0,12,0"
+                                     Text="{Binding SharedFolder, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                            <Button Grid.Column="2" Content="打开" Style="{StaticResource GhostButton}"
+                                    Command="{Binding OpenSharedFolderCommand}" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="96" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="下载目录" Style="{StaticResource SettingLabel}" />
+                            <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Margin="0,0,12,0"
+                                     Text="{Binding DownloadFolder, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                            <Button Grid.Column="2" Content="打开" Style="{StaticResource GhostButton}"
+                                    Command="{Binding OpenDownloadFolderCommand}" />
+                        </Grid>
+
+                        <Border Style="{StaticResource CardDivider}" />
+                        <CheckBox Content="右键「发送到」菜单显示「OHelper 发送到手机」"
+                                  Style="{StaticResource Toggle}"
+                                  IsChecked="{Binding EnableSendToMenu, Mode=TwoWay}" Margin="0,0,0,6" />
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                   Text="默认关闭。开启后，在资源管理器里右键文件或文件夹 → 发送到 → OHelper 发送到手机，即可发给已连接的手机；关闭后自动移除该菜单项。" />
+
+                        <CheckBox Content="允许局域网内其它设备访问（功能已停用）"
+                                  Style="{StaticResource Toggle}" IsEnabled="False"
+                                  IsChecked="{Binding AllowLanAccess, Mode=TwoWay}" Margin="0,0,0,6" />
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                   Foreground="{DynamicResource DangerBrush}"
+                                   Text="该端口没有密码校验，现已整体停用：本程序不监听局域网 HTTP 端口。手机连接、投屏、文件传输、剪贴板与通知同步不受影响。" />
+
+                        <Expander HorizontalAlignment="Stretch" IsExpanded="False">
+                            <Expander.Header>
+                                <TextBlock Text="高级：局域网服务端口" Style="{StaticResource SettingLabel}" />
+                            </Expander.Header>
+                            <StackPanel Margin="0,8,0,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="端口" Style="{StaticResource SettingLabel}" />
+                                    <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Width="150"
+                                             HorizontalAlignment="Left" IsEnabled="False"
+                                             Text="{Binding LanPort, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                                    <Button Grid.Column="2" Content="重启局域网服务"
+                                            Style="{StaticResource GhostButton}" IsEnabled="False"
+                                            Command="{Binding RestartLanCommand}" />
+                                </Grid>
+                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                           Text="0 = 由系统分配。改端口后必须重启服务才生效；其它设备要按新端口访问。" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </Border>
+
+                <!-- 剪贴板 -->
+                <Border x:Name="SectionClipboard" Style="{StaticResource Card}" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="剪贴板" Style="{StaticResource SectionTitle}" />
+                        <CheckBox Content="电脑 ↔ 手机 剪贴板同步" Style="{StaticResource Toggle}"
+                                  IsChecked="{Binding EnableClipboardSync, Mode=TwoWay}" Margin="0,0,0,6" />
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                   Text="默认关闭。开启后，电脑与手机会双向同步剪贴板文本；关闭后双向都停止（单条上限 64K 字符）。" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 数据与日志：存储位置和日志本质是一件事（都是「东西存哪、留多少」），合一 -->
                 <Border x:Name="SectionData" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="数据与日志" Style="{StaticResource SectionTitle}" />
 
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <StackPanel Margin="0,0,0,8">
                             <RadioButton Content="程序目录 data（默认）" GroupName="Storage"
                                          IsChecked="{Binding StoragePortable, Mode=TwoWay}"
-                                         Margin="0,0,18,0" />
+                                         Margin="0,0,0,8" />
                             <RadioButton Content="AppData（%LOCALAPPDATA%）" GroupName="Storage"
                                          IsChecked="{Binding StorageAppData, Mode=TwoWay}" />
                         </StackPanel>
@@ -529,7 +392,8 @@
                                     Command="{Binding OpenLogFolderCommand}" />
                         </StackPanel>
 
-                        <TextBlock Text="日志" FontWeight="SemiBold" Margin="0,14,0,0" />
+                        <Border Style="{StaticResource CardDivider}" />
+                        <TextBlock Text="日志" FontWeight="SemiBold" Margin="0,0,0,6" />
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
                                    Text="默认只记警告和错误：信息、调试都不落盘、也不进内存列表。「程序健康 / 崩溃」记录不受级别限制，始终保留。" />
                         <TextBlock Text="{Binding LogCategorySummary}" Style="{StaticResource Caption}"

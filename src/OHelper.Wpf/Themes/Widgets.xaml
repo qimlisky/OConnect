@@ -10,7 +10,7 @@
     <!-- 横竖两套模板：IsDirectionReversed 只有竖向才为 True（横向写 True 会把拖动方向反过来），
          宽度/高度也按方向各设各的。Thumb 给最小尺寸：条目多时比例_thumb 会缩到几像素，抓不住。 -->
     <Style TargetType="{x:Type ScrollBar}">
-        <Setter Property="Width" Value="10" />
+        <Setter Property="Width" Value="8" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Template">
             <Setter.Value>
@@ -30,7 +30,7 @@
                                 <Thumb MinHeight="28">
                                     <Thumb.Template>
                                         <ControlTemplate TargetType="{x:Type Thumb}">
-                                            <Border x:Name="Bar" Margin="2,2" CornerRadius="6"
+                                            <Border x:Name="Bar" Margin="1,2" CornerRadius="6"
                                                     Background="{DynamicResource TextTertiaryBrush}"
                                                     Opacity="0.55" />
                                             <ControlTemplate.Triggers>
@@ -62,7 +62,7 @@
         <Style.Triggers>
             <Trigger Property="Orientation" Value="Horizontal">
                 <Setter Property="Width" Value="Auto" />
-                <Setter Property="Height" Value="10" />
+                <Setter Property="Height" Value="8" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="{x:Type ScrollBar}">
@@ -81,7 +81,7 @@
                                         <Thumb MinWidth="28">
                                             <Thumb.Template>
                                                 <ControlTemplate TargetType="{x:Type Thumb}">
-                                                    <Border x:Name="Bar" Margin="2,2" CornerRadius="6"
+                                                    <Border x:Name="Bar" Margin="2,1" CornerRadius="6"
                                                             Background="{DynamicResource TextTertiaryBrush}"
                                                             Opacity="0.55" />
                                                     <ControlTemplate.Triggers>
@@ -203,13 +203,12 @@
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type CheckBox}">
                     <StackPanel Orientation="Horizontal" Background="Transparent">
-                        <Grid Width="40" Height="22" VerticalAlignment="Center">
-                            <Border x:Name="Track" CornerRadius="11"
-                                    Background="{DynamicResource ToggleOffBrush}"
-                                    BorderBrush="{DynamicResource CardStrokeBrush}" BorderThickness="1" />
-                            <Border x:Name="Knob" Width="14" Height="14" CornerRadius="7"
-                                    HorizontalAlignment="Left" Margin="4,0,0,0"
-                                    Background="{DynamicResource TextSecondaryBrush}" />
+                        <Grid Width="44" Height="24" VerticalAlignment="Center">
+                            <Border x:Name="Track" CornerRadius="12"
+                                    Background="{DynamicResource ToggleOffBrush}" />
+                            <Border x:Name="Knob" Width="18" Height="18" CornerRadius="9"
+                                    HorizontalAlignment="Left" Margin="3,0,0,0"
+                                    Background="White" />
                         </Grid>
                         <ContentPresenter Margin="10,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
@@ -219,10 +218,8 @@
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}" />
-                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                             <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
-                            <Setter TargetName="Knob" Property="Margin" Value="0,0,4,0" />
-                            <Setter TargetName="Knob" Property="Background" Value="White" />
+                            <Setter TargetName="Knob" Property="Margin" Value="0,0,3,0" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45" />
@@ -242,7 +239,7 @@
         <Setter Property="CaretBrush" Value="{DynamicResource TextPrimaryBrush}" />
         <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
         <Setter Property="Background" Value="{DynamicResource ControlBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeBrush}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}" />
         <Setter Property="Template">
@@ -263,7 +260,7 @@
                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlHoverBrush}" />
                         </Trigger>
                         <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardBrush}" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutBrush}" />
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -341,23 +338,21 @@
 
                         <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True"
                                IsOpen="{TemplateBinding IsDropDownOpen}">
-                            <!-- 弹层：浮起感靠 6px 圆角 + 浅描边 + 软阴影；与输入框圆角一致，
-                                 和下面条目 6px 圆角形成一层深浅差。
-                                 阴影单独一层：挂在装条目的 Border 上会把下拉文字一起位图化。 -->
+                            <!-- 弹层：MIUIX 风格的分层浮层，与右键菜单统一 10px 圆角 + 软阴影。 -->
                             <Grid Margin="0,6,0,0">
                                 <Border Background="{DynamicResource FlyoutBrush}"
                                         BorderBrush="{DynamicResource CardStrokeBrush}"
-                                        BorderThickness="1" CornerRadius="6"
+                                        BorderThickness="1" CornerRadius="10"
                                         MinWidth="{TemplateBinding ActualWidth}">
                                     <Border.Effect>
-                                        <DropShadowEffect BlurRadius="14" ShadowDepth="2" Direction="270"
-                                                          Opacity="0.16" Color="#000000" />
+                                        <DropShadowEffect BlurRadius="16" ShadowDepth="2" Direction="270"
+                                                          Opacity="0.14" Color="#000000" />
                                     </Border.Effect>
                                 </Border>
 
                                 <Border Background="{DynamicResource FlyoutBrush}"
                                         BorderBrush="{DynamicResource CardStrokeBrush}"
-                                        BorderThickness="1" CornerRadius="6" Padding="4"
+                                        BorderThickness="1" CornerRadius="10" Padding="4"
                                         MinWidth="{TemplateBinding ActualWidth}"
                                         UseLayoutRounding="True" SnapsToDevicePixels="True"
                                         TextOptions.TextFormattingMode="Display"

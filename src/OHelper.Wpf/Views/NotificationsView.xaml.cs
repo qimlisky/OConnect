@@ -7,9 +7,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using OHelper.Core.Models;
 using OHelper.Core.Net;
 using OHelper.Wpf.Hosting;
+using OHelper.Wpf.ViewModels;
 
 namespace OHelper.Wpf.Views;
 
@@ -27,8 +29,11 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
     private bool _phoneAppsLoading;
     private bool _phoneAppsFetched;
 
-    public NotificationsView()
+    public SettingsViewModel Settings { get; }
+
+    public NotificationsView(SettingsViewModel settings)
     {
+        Settings = settings;
         InitializeComponent();
         DataContext = this;
 
@@ -212,6 +217,25 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
                 : "按应用过滤通知 · 常见聊天软件置顶";
     }
 
+    private void OnOpenNoticeSettings(object sender, RoutedEventArgs e) => ShowSettingsPanel();
+
+    private void OnCloseNoticeSettings(object sender, RoutedEventArgs e) => ShowList();
+
+    /// <summary>返回通知列表主视图；侧栏重新点「通知」时也回到这里。</summary>
+    public void ShowList()
+    {
+        NoticeSettingsPage.Visibility = Visibility.Collapsed;
+        NotificationMainView.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>打开独立的通知设置子页；从设置页跳过来时也直接落到这里。</summary>
+    public void ShowSettingsPanel()
+    {
+        NotificationMainView.Visibility = Visibility.Collapsed;
+        NoticeSettingsPage.Visibility = Visibility.Visible;
+        NoticeSettingsPage.ScrollToTop();
+    }
+
     private void OnToggleAppFilterPanel(object sender, RoutedEventArgs e)
     {
         var open = AppFilterPanel.Visibility != Visibility.Visible;
@@ -226,6 +250,32 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
             }
 
             AppFilterPanel.BringIntoView();
+        }
+        else
+        {
+            AppFilterEntry.BringIntoView();
+        }
+    }
+
+    /// <summary>
+    /// 应用列表滚到顶/底后继续滚动时，把滚轮交给外层顶部配置区，
+    /// 这样在列表上也能往上滑回入口并收起面板。
+    /// </summary>
+    private void OnAppFilterListPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (sender is not ScrollViewer inner || TopConfigScroll is null)
+        {
+            return;
+        }
+
+        var atTop = inner.VerticalOffset <= 0.5;
+        var atBottom = inner.ScrollableHeight <= 0
+                       || inner.VerticalOffset >= inner.ScrollableHeight - 0.5;
+
+        if ((e.Delta > 0 && atTop) || (e.Delta < 0 && atBottom))
+        {
+            TopConfigScroll.ScrollToVerticalOffset(TopConfigScroll.VerticalOffset - e.Delta * 0.4);
+            e.Handled = true;
         }
     }
 

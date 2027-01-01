@@ -5,7 +5,8 @@
         控件样式。规则：
           ① 样式里的画刷一律 DynamicResource —— 切深浅色时不用重建控件；
           ② 交互控件圆角统一 6/8/10；胶囊、状态点和进度条按几何尺寸设置；
-          ③ 所有可点控件的悬停都只加一层半透明白/黑，不换色相，避免界面花。
+          ③ 视觉语言参考 xiaomi-interconnect：白色侧栏 + 浅灰画布、选中项用中性灰胶囊、
+             蓝只留给主操作与开关；卡片保持 10px 圆角以遵守本项目的圆角约束。
 
         注意：导航项里的图标和文字**不设** Foreground，靠属性继承拿 RadioButton 的
         Foreground —— 这样选中/悬停的变色才能在模板触发器里一次改到。
@@ -26,9 +27,9 @@
     <Style x:Key="NavItem" TargetType="{x:Type RadioButton}">
         <Setter Property="Height" Value="36" />
         <Setter Property="Margin" Value="8,2" />
-        <Setter Property="Padding" Value="14,0,8,0" />
+        <Setter Property="Padding" Value="10,0,8,0" />
         <Setter Property="HorizontalContentAlignment" Value="Left" />
-        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="FocusVisualStyle" Value="{DynamicResource AppFocusVisual}" />
         <Setter Property="Template">
@@ -36,12 +37,6 @@
                 <ControlTemplate TargetType="{x:Type RadioButton}">
                     <Grid Background="Transparent">
                         <Border x:Name="Bd" CornerRadius="8" Background="Transparent" />
-                        <Border x:Name="Pill"
-                                Width="3" Height="18" CornerRadius="2"
-                                HorizontalAlignment="Left" VerticalAlignment="Center"
-                                Margin="3,0,0,0"
-                                Background="{DynamicResource AccentBrush}"
-                                Opacity="0" />
                         <ContentPresenter Margin="{TemplateBinding Padding}"
                                           HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                           VerticalAlignment="Center" />
@@ -53,8 +48,8 @@
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource NavSelectedBrush}" />
-                            <Setter TargetName="Pill" Property="Opacity" Value="1" />
                             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45" />
@@ -123,10 +118,11 @@
     </Style>
 
     <!-- ============================ 卡片 ============================ -->
+    <!-- 卡片：Miuix 的白色容器不靠描边和阴影，靠底色与页面底形成层级。 -->
     <Style x:Key="Card" TargetType="{x:Type Border}">
         <Setter Property="Background" Value="{DynamicResource CardBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
         <Setter Property="CornerRadius" Value="10" />
         <Setter Property="Padding" Value="16" />
     </Style>

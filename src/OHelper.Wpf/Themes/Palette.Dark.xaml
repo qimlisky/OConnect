@@ -2,64 +2,65 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!--
-        深色调色板。取色照 Arke 的 DARK：#101012 底、#18191B 纸面、#222326 浮层，
-        墨色 #CDD0D5（不是纯白，窗口更安静，只有重点亮起来），信号色默认蓝 #2E7CF6。
-        文字/线/交互层同样是「墨色 + 透明度」：次要 77%、三级 58%、线 8%、交互 4.5%、信号淡底 10%。
+        深色调色板：沿用参考项目的深灰分层而不是纯黑：
+          画布 #1B1B1E，侧栏与标题栏 #232327，卡片 #28282B，浮层 #2C2C30；
+          文字 #F6F6F7 / #A0A0A8 / #76767E，描边与交互层用低透明度白色叠加；
+          强调蓝 #3478F6，导航选中态使用 10% 白的中性叠加层。
     -->
 
     <!-- 表面 -->
-    <SolidColorBrush x:Key="WindowBgBrush"       Color="#FF101012" />
-    <SolidColorBrush x:Key="TitleBarBrush"       Color="#FF101012" />
-    <SolidColorBrush x:Key="NavBgBrush"          Color="#FF101012" />
-    <SolidColorBrush x:Key="CardBrush"           Color="#FF18191B" />
-    <SolidColorBrush x:Key="CardHoverBrush"      Color="#0CCDD0D5" />
-    <SolidColorBrush x:Key="FlyoutBrush"         Color="#FF222326" />
+    <SolidColorBrush x:Key="WindowBgBrush"       Color="#FF1B1B1E" />
+    <SolidColorBrush x:Key="TitleBarBrush"       Color="#FF232327" />
+    <SolidColorBrush x:Key="NavBgBrush"          Color="#FF232327" />
+    <SolidColorBrush x:Key="CardBrush"           Color="#FF28282B" />
+    <SolidColorBrush x:Key="CardHoverBrush"      Color="#0DFFFFFF" />
+    <SolidColorBrush x:Key="FlyoutBrush"         Color="#FF2C2C30" />
 
     <!-- 描边 / 分隔 -->
-    <SolidColorBrush x:Key="WindowStrokeBrush"   Color="#24CDD0D5" />
-    <SolidColorBrush x:Key="DividerBrush"        Color="#14CDD0D5" />
-    <SolidColorBrush x:Key="CardStrokeBrush"     Color="#12CDD0D5" />
+    <SolidColorBrush x:Key="WindowStrokeBrush"   Color="#26FFFFFF" />
+    <SolidColorBrush x:Key="DividerBrush"        Color="#14FFFFFF" />
+    <SolidColorBrush x:Key="CardStrokeBrush"     Color="#14FFFFFF" />
 
     <!-- 文字 -->
-    <SolidColorBrush x:Key="TextPrimaryBrush"    Color="#FFCDD0D5" />
-    <SolidColorBrush x:Key="TextSecondaryBrush"  Color="#C4CDD0D5" />
-    <SolidColorBrush x:Key="TextTertiaryBrush"   Color="#94CDD0D5" />
+    <SolidColorBrush x:Key="TextPrimaryBrush"    Color="#FFF6F6F7" />
+    <SolidColorBrush x:Key="TextSecondaryBrush"  Color="#FFA0A0A8" />
+    <SolidColorBrush x:Key="TextTertiaryBrush"   Color="#FF76767E" />
     <SolidColorBrush x:Key="TextOnAccentBrush"   Color="#FFFFFFFF" />
 
-    <!-- 强调色（signal）：默认蓝 -->
-    <SolidColorBrush x:Key="AccentBrush"         Color="#FF2E7CF6" />
-    <SolidColorBrush x:Key="AccentHoverBrush"    Color="#FF4B8EF7" />
-    <SolidColorBrush x:Key="AccentPressedBrush"  Color="#FF286BD4" />
-    <SolidColorBrush x:Key="AccentSoftBrush"     Color="#1F2E7CF6" />
-    <SolidColorBrush x:Key="AccentSoftHoverBrush" Color="#332E7CF6" />
+    <!-- 强调色（默认同步参考项目的 #3478F6） -->
+    <SolidColorBrush x:Key="AccentBrush"         Color="#FF3478F6" />
+    <SolidColorBrush x:Key="AccentHoverBrush"    Color="#FF4D8DF7" />
+    <SolidColorBrush x:Key="AccentPressedBrush"  Color="#FF2C67D3" />
+    <SolidColorBrush x:Key="AccentSoftBrush"     Color="#283478F6" />
+    <SolidColorBrush x:Key="AccentSoftHoverBrush" Color="#3D3478F6" />
 
-    <!-- 交互层（墨色叠加，不引入新色相） -->
-    <SolidColorBrush x:Key="NavHoverBrush"       Color="#0CCDD0D5" />
-    <SolidColorBrush x:Key="NavSelectedBrush"    Color="#14CDD0D5" />
-    <SolidColorBrush x:Key="ControlBrush"        Color="#0BCDD0D5" />
-    <SolidColorBrush x:Key="ControlHoverBrush"   Color="#14CDD0D5" />
-    <SolidColorBrush x:Key="ControlPressedBrush" Color="#1FCDD0D5" />
+    <!-- 交互层 -->
+    <SolidColorBrush x:Key="NavHoverBrush"       Color="#0DFFFFFF" />
+    <SolidColorBrush x:Key="NavSelectedBrush"    Color="#1AFFFFFF" />
+    <SolidColorBrush x:Key="ControlBrush"        Color="#FF28282C" />
+    <SolidColorBrush x:Key="ControlHoverBrush"   Color="#FF333338" />
+    <SolidColorBrush x:Key="ControlPressedBrush" Color="#FF3C3C42" />
 
     <!-- 开关（关闭态） -->
-    <SolidColorBrush x:Key="ToggleOffBrush"      Color="#33CDD0D5" />
-    <SolidColorBrush x:Key="ToggleOffHoverBrush" Color="#47CDD0D5" />
+    <SolidColorBrush x:Key="ToggleOffBrush"      Color="#FF48484E" />
+    <SolidColorBrush x:Key="ToggleOffHoverBrush" Color="#FF5A5A62" />
 
-    <!-- 投屏大卡上的四色小点（与浅色同值，不跟随主题） -->
-    <SolidColorBrush x:Key="TileDotRedBrush"     Color="#FF3B30" />
-    <SolidColorBrush x:Key="TileDotBlueBrush"    Color="#2E7CF6" />
-    <SolidColorBrush x:Key="TileDotGreenBrush"   Color="#34C759" />
-    <SolidColorBrush x:Key="TileDotAmberBrush"   Color="#FFB020" />
+    <!-- 投屏大卡上的四色小点（与浅色同色相，不跟随主题） -->
+    <SolidColorBrush x:Key="TileDotRedBrush"     Color="#FFE94634" />
+    <SolidColorBrush x:Key="TileDotBlueBrush"    Color="#FF3478F6" />
+    <SolidColorBrush x:Key="TileDotGreenBrush"   Color="#FF34C759" />
+    <SolidColorBrush x:Key="TileDotAmberBrush"   Color="#FFFFB020" />
 
     <!-- 状态 -->
-    <SolidColorBrush x:Key="DangerBrush"         Color="#FFF07A8C" />
-    <SolidColorBrush x:Key="LogInfoBrush"        Color="#FF60CDFF" />
+    <SolidColorBrush x:Key="DangerBrush"         Color="#FFF12522" />
+    <SolidColorBrush x:Key="LogInfoBrush"        Color="#FF64B5FF" />
     <SolidColorBrush x:Key="LogWarnBrush"        Color="#FFF2C661" />
-    <SolidColorBrush x:Key="LogErrorBrush"       Color="#FFF07A8C" />
-    <SolidColorBrush x:Key="LogDebugBrush"       Color="#FF8B9098" />
-    <SolidColorBrush x:Key="CloseHoverBrush"     Color="#FFF07A8C" />
-    <SolidColorBrush x:Key="ClosePressedBrush"   Color="#FFC85361" />
-    <SolidColorBrush x:Key="SuccessBrush"        Color="#FF6CCB5F" />
-    <SolidColorBrush x:Key="SuccessSoftBrush"    Color="#1F6CCB5F" />
+    <SolidColorBrush x:Key="LogErrorBrush"       Color="#FFEB5A4E" />
+    <SolidColorBrush x:Key="LogDebugBrush"       Color="#FF8C8C8C" />
+    <SolidColorBrush x:Key="CloseHoverBrush"     Color="#FFF12522" />
+    <SolidColorBrush x:Key="ClosePressedBrush"   Color="#FFC91E1C" />
+    <SolidColorBrush x:Key="SuccessBrush"        Color="#FF3ED07A" />
+    <SolidColorBrush x:Key="SuccessSoftBrush"    Color="#1F3ED07A" />
 
     <!-- 投屏舞台：视频画面底色，深浅色下都保持偏黑 -->
     <SolidColorBrush x:Key="StageBrush"          Color="#FF0E0E10" />
@@ -70,6 +71,6 @@
     <SolidColorBrush x:Key="StageBadgeBrush"     Color="#66000000" />
     <SolidColorBrush x:Key="StageDotIdleBrush"   Color="#FF94A3B8" />
     <!-- 错误提示条的浅底 -->
-    <SolidColorBrush x:Key="DangerSoftBrush"     Color="#26F07A8C" />
+    <SolidColorBrush x:Key="DangerSoftBrush"     Color="#26F12522" />
 
 </ResourceDictionary>

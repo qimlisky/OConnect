@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using OHelper.Core.Infrastructure;
-using OHelper.Wpf.Hosting;
+using OHelper.Wpf.Shell;
 using OHelper.Wpf.ViewModels;
 
 namespace OHelper.Wpf.Views;
@@ -11,11 +11,19 @@ public partial class SettingsView : UserControl
 {
     private readonly SettingsViewModel _viewModel;
 
-    public SettingsView()
+    public SettingsView(SettingsViewModel viewModel)
     {
         InitializeComponent();
-        _viewModel = new SettingsViewModel(AppHost.Current);
+        _viewModel = viewModel;
         DataContext = _viewModel;
+    }
+
+    private void OnOpenNotificationSettings(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is ShellWindow shell)
+        {
+            shell.NavigateToNotificationSettings();
+        }
     }
 
     private void OnSelectAllLogs(object sender, System.Windows.RoutedEventArgs e) =>
@@ -36,7 +44,6 @@ public partial class SettingsView : UserControl
         {
             "SectionConnection" => SectionConnection,
             "SectionFiles" => SectionFiles,
-            "SectionNotifications" => SectionNotifications,
             "SectionClipboard" => SectionClipboard,
             "SectionAppearance" => SectionAppearance,
             "SectionData" => SectionData,

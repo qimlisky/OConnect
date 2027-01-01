@@ -7,8 +7,10 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using OHelper.Wpf.Earbuds;
+using OHelper.Wpf.Hosting;
 using OHelper.Wpf.Interop;
 using OHelper.Wpf.Themes;
+using OHelper.Wpf.ViewModels;
 using OHelper.Wpf.Views;
 
 namespace OHelper.Wpf.Shell;
@@ -49,16 +51,6 @@ public partial class ShellWindow : Window
                 "大文件显示进度与速度，不卡界面"
             }),
 
-        new("transfers", "Ic.Transfer", "传输任务", "传输任务",
-            "所有上传下载任务的统一列表。",
-            new[]
-            {
-                "进行中 / 已完成两个分组",
-                "单任务速度、剩余时间、平均速度",
-                "失败原因可读（空间不足 / 权限 / 连接断开）",
-                "批量重试与一键清理已完成"
-            }),
-
         new("cast", "Ic.Cast", "投屏", "投屏",
             "官方 ODMF(7236) 投屏：手机端发起，PC 侧接住。",
             new[]
@@ -69,16 +61,6 @@ public partial class ShellWindow : Window
                 "窗口按视频原始分辨率显示，超出屏幕等比缩小"
             }),
 
-        new("scrcpy", "Ic.Terminal", "scrcpy", "scrcpy",
-            "通过命令行驱动 scrcpy：投屏、息屏、旋转、录屏。",
-            new[]
-            {
-                "启动参数面板：码率、最大分辨率、虚拟屏宽高与 DPI",
-                "应用列表改用 adb 获取，不再依赖手机侧白名单",
-                "虚拟屏与镜像两种模式，参数互不干扰",
-                "运行日志与退出码，出问题能直接看到命令"
-            }),
-
         new("notifications", "Ic.Bell", "通知", "通知",
             "手机通知同步到电脑，按应用过滤。",
             new[]
@@ -87,6 +69,26 @@ public partial class ShellWindow : Window
                 "按应用静音 / 只保留列表",
                 "历史记录保留 24 小时，重复通知去重",
                 "点击通知回到对应应用（手机侧）"
+            }),
+
+        new("transfers", "Ic.Transfer", "传输任务", "传输任务",
+            "所有上传下载任务的统一列表。",
+            new[]
+            {
+                "进行中 / 已完成两个分组",
+                "单任务速度、剩余时间、平均速度",
+                "失败原因可读（空间不足 / 权限 / 连接断开）",
+                "批量重试与一键清理已完成"
+            }),
+
+        new("scrcpy", "Ic.Terminal", "scrcpy", "scrcpy",
+            "通过命令行驱动 scrcpy：投屏、息屏、旋转、录屏。",
+            new[]
+            {
+                "启动参数面板：码率、最大分辨率、虚拟屏宽高与 DPI",
+                "应用列表改用 adb 获取，不再依赖手机侧白名单",
+                "虚拟屏与镜像两种模式，参数互不干扰",
+                "运行日志与退出码，出问题能直接看到命令"
             }),
 
         new("logs", "Ic.Page", "日志", "日志",
@@ -111,6 +113,7 @@ public partial class ShellWindow : Window
     };
 
     private readonly List<(RadioButton Item, FrameworkElement Icon, TextBlock Label, string Name)> _navEntries = new();
+    private readonly List<TextBlock> _navGroupLabels = new();
 
     // 页面实例只在「主窗口打开期间」缓存：收起进托盘时会全部丢掉（用户要求主窗口不缓存），
     // 下次打开按 _currentTag 重建。切分区不再重复创建。
@@ -123,6 +126,7 @@ public partial class ShellWindow : Window
     private NotificationsView? _notificationsView;
     private LogsView? _logsView;
     private SettingsView? _settingsView;
+    private SettingsViewModel? _settingsViewModel;
     private bool _navCollapsed;
     private QuickPanelWindow? _quickPanel;
 
@@ -215,6 +219,13 @@ public partial class ShellWindow : Window
         }
     }
 
+    /// <summary>从其它页面跳到通知页，并直接展开通知设置卡片。</summary>
+    public void NavigateToNotificationSettings()
+    {
+        NavigateTo("notifications");
+        _notificationsView?.ShowSettingsPanel();
+    }
+
     /// <summary>托盘/面板的统一入口：先让主窗口回到前台，再切分页。</summary>
     public void ShowMain()
     {
@@ -272,10 +283,19 @@ public partial class ShellWindow : Window
     private void BuildNav()
     {
         var itemStyle = (Style)FindResource("NavItem");
+        var toolsHeaderAdded = false;
+
+        AddNavGroupLabel("常用", new Thickness(18, 8, 8, 4));
 
         foreach (var section in Sections)
         {
             if (section.Tag == "settings") continue;   // 设置固定在底部，XAML 里已经写了
+
+            if (!toolsHeaderAdded && section.Tag == "transfers")
+            {
+                AddNavGroupLabel("工具", new Thickness(18, 14, 8, 4));
+                toolsHeaderAdded = true;
+            }
 
             var content = new StackPanel { Orientation = Orientation.Horizontal };
             var icon = new System.Windows.Shapes.Path
@@ -290,7 +310,7 @@ public partial class ShellWindow : Window
                 StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round,
                 StrokeLineJoin = PenLineJoin.Round,
-                Margin = new Thickness(0, 0, 12, 0),
+                Margin = new Thickness(0, 0, 10, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             content.Children.Add(icon);
@@ -322,6 +342,20 @@ public partial class ShellWindow : Window
         }
     }
 
+    private void AddNavGroupLabel(string text, Thickness margin)
+    {
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            Margin = margin,
+        };
+        label.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
+        _navGroupLabels.Add(label);
+        NavPanel.Children.Add(label);
+    }
+
     private void OnNavChecked(object sender, RoutedEventArgs e)
     {
         if (sender is not RadioButton { Tag: string tag }) return;
@@ -330,7 +364,20 @@ public partial class ShellWindow : Window
 
         _currentTag = tag;
         ContentHost.Content = CreatePage(tag);
+
+        // 点侧栏「通知」总是先看通知列表；进入设置子页由设置入口单独触发。
+        if (tag == "notifications")
+        {
+            _notificationsView?.ShowList();
+        }
     }
+
+    /// <summary>
+    /// 设置页和通知页共用同一个设置视图模型：通知设置迁到通知页后，两边读写同一组属性；
+    /// 同时避免每次重建页面都新建一份带宿主事件订阅的视图模型。
+    /// </summary>
+    private SettingsViewModel SharedSettingsViewModel =>
+        _settingsViewModel ??= new SettingsViewModel(AppHost.Current);
 
     /// <summary>按分区造页面；八个分区都已经是真页面，PlaceholderView 只给以后新增的分区兜底。</summary>
     private UIElement CreatePage(string tag)
@@ -343,9 +390,9 @@ public partial class ShellWindow : Window
             "transfers" => _transfersView ??= new TransfersView(),
             "cast" => _castView ??= new CastView(),
             "scrcpy" => _scrcpyView ??= new ScrcpyView(),
-            "notifications" => _notificationsView ??= new NotificationsView(),
+            "notifications" => _notificationsView ??= new NotificationsView(SharedSettingsViewModel),
             "logs" => _logsView ??= new LogsView(),
-            "settings" => _settingsView ??= new SettingsView(),
+            "settings" => _settingsView ??= new SettingsView(SharedSettingsViewModel),
             _ => new PlaceholderView(section.Title, section.Subtitle, section.Bullets)
         };
     }
@@ -376,7 +423,7 @@ public partial class ShellWindow : Window
     }
 
     // ------------------------------------------------------------------ //
-    // 导航收起 / 展开（收起后只留图标，56px）
+    // 导航收起 / 展开（收起后只留图标，52px）
     // ------------------------------------------------------------------ //
     private void OnNavToggleClick(object sender, RoutedEventArgs e) => SetNavCollapsed(!_navCollapsed);
 
@@ -384,17 +431,22 @@ public partial class ShellWindow : Window
     {
         _navCollapsed = collapsed;
 
-        NavColumn.Width = new GridLength(collapsed ? 52 : 150);
+        NavColumn.Width = new GridLength(collapsed ? 52 : 174);
         NavToggleButton.ToolTip = collapsed ? "展开导航" : "收起导航";
 
         foreach (var (item, icon, label, name) in _navEntries)
         {
-            icon.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 12, 0);
+            icon.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 10, 0);
             label.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
 
-            item.Padding = collapsed ? new Thickness(0) : new Thickness(14, 0, 8, 0);
+            item.Padding = collapsed ? new Thickness(0) : new Thickness(10, 0, 8, 0);
             item.HorizontalContentAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
             item.ToolTip = collapsed ? name : null;
+        }
+
+        foreach (var groupLabel in _navGroupLabels)
+        {
+            groupLabel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         }
     }
 

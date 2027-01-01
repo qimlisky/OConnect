@@ -21,6 +21,10 @@ Copyright (C) 2026 qimlisky
   不属于 Arke。
 - 调色板（Themes/Palette.Light.xaml、Palette.Dark.xaml）与尺寸刻度参考了
   Arke 的 crates/ui/src/theme.rs。
+- 浅 / 深色配色角色、侧栏选中态与通知卡片列表风格参考了
+  xiaomi-interconnect（YunZiA，AGPL-3.0）
+  https://github.com/YunZiA/xiaomi-interconnect
+  按该项目界面风格重新实现为 WPF 资源与控件，未复制其源码。
 
 2. 耳机设备层（Earbuds）
 ------------------------------------------------------------------------
