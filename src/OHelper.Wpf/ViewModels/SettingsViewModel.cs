@@ -60,6 +60,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             new("ONet", "ONet（官方局域网通道，日志很大）", this),
             new("Lan", "Lan（本机 HTTP 服务）", this),
             new("Discovery", "Discovery（mDNS / SSDP / 广播）", this),
+            new("ODMF", "ODMF（投屏协商与信令明细）", this),
             new("Cast", "Cast（投屏握手与画面）", this),
             new("Scrcpy", "Scrcpy（命令行启动与输出）", this),
             new("Files", "Files（文件浏览与传输）", this),
