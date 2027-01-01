@@ -530,13 +530,22 @@
                         <TextBlock Text="关于" Style="{StaticResource SectionTitle}" />
                         <TextBlock Text="{Binding VersionText}" FontWeight="SemiBold" Margin="0,0,0,2" />
                         <TextBlock Text="{Binding AuthorText}" Style="{StaticResource Caption}" Margin="0,0,0,6" />
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                             <Button Content="{Binding CheckUpdateButtonText}" Style="{StaticResource GhostButton}"
                                     Background="{DynamicResource ControlBrush}"
                                     Command="{Binding CheckUpdateCommand}" Margin="0,0,8,0" />
                             <Button Content="{Binding InstallUpdateButtonText}" Style="{StaticResource AccentButton}"
                                     Command="{Binding InstallUpdateCommand}"
                                     Visibility="{Binding UpdateInstallVisibility}" />
+                        </StackPanel>
+                        <StackPanel Margin="0,0,0,8">
+                            <TextBlock Text="更新镜像 / 加速站" Style="{StaticResource SettingLabel}"
+                                       Margin="0,0,0,4" />
+                            <TextBox Style="{StaticResource InputBox}" MaxWidth="440" HorizontalAlignment="Left"
+                                     ToolTip="填写 GitHub 加速站地址前缀；留空直连 GitHub"
+                                     Text="{Binding UpdateMirrorUrl, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Text="留空直连 GitHub；填写后检查更新和下载更新包都会把 GitHub 原始地址拼在该前缀后，例如 https://xxxjiasu.example/。请只使用可信的镜像站。" />
                         </StackPanel>
                         <TextBlock Text="{Binding UpdateStatusText}" Style="{StaticResource Caption}"
                                    TextWrapping="Wrap" Margin="0,0,0,6" />

@@ -239,6 +239,12 @@ public sealed class AppSettings
     /// </summary>
     public List<string>? LogSaveCategories { get; set; } = new();
 
+    /// <summary>
+    /// GitHub 更新镜像 / 加速站前缀（留空 = 直连 GitHub）。
+    /// 检查 update.json 和下载更新包时，会把 GitHub 原始地址拼在镜像前缀后。
+    /// </summary>
+    public string UpdateMirrorUrl { get; set; } = string.Empty;
+
     /// <summary>关闭前的主窗口尺寸，便于恢复。</summary>
     public int WindowWidth { get; set; } = 1180;
 
@@ -350,6 +356,7 @@ public sealed class AppSettings
         // 日志保存类型（2026-11-28）：null（老配置 / 手改 JSON）一律按「默认」处理 ——
         // 只保存警告和错误，Info 不落盘；要某个模块的 Info 由用户在设置页勾。
         LogSaveCategories ??= new();
+        UpdateMirrorUrl = (UpdateMirrorUrl ?? string.Empty).Trim();
 
         // 通知黑名单 / 白名单：老配置没有这些键 → 默认黑名单空表 = 全部通知；顺手去空、去重。
         NoticeFilterMode = string.Equals(NoticeFilterMode, NoticeFilterModes.Whitelist, StringComparison.OrdinalIgnoreCase)

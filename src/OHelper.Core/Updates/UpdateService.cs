@@ -38,6 +38,12 @@ public sealed class UpdateService
         }
     }
 
+    /// <summary>
+    /// 更新镜像 / 加速站前缀（留空直连 GitHub）。可填 <c>https://xxxjiasu.example/</c> 这类前缀，
+    /// 也可在地址中用 <c>{url}</c> 占位符指定原始 GitHub 地址的位置。
+    /// </summary>
+    public string? MirrorUrl { get; set; }
+
     /// <summary>当前 Core 程序集版本（与 Directory.Build.props 的 Version 同步）。</summary>
     public static string CurrentVersion
     {
@@ -59,7 +65,14 @@ public sealed class UpdateService
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
 
-        using var response = await _http.GetAsync(_indexUrl, timeout.Token).ConfigureAwait(false);
+        var mirror = MirrorUrl;
+        var indexUrl = ResolveUrl(_indexUrl, mirror);
+        if (!string.IsNullOrWhiteSpace(mirror))
+        {
+            _log.Info("Update", "检查更新：使用自定义镜像站");
+        }
+
+        using var response = await _http.GetAsync(indexUrl, timeout.Token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
         var index = JsonSerializer.Deserialize<UpdateIndex>(json, JsonOptions)
@@ -113,7 +126,9 @@ public sealed class UpdateService
             throw new InvalidDataException($"更新包文件名无效：{selected.File}");
         }
 
-        var url = $"{DownloadBase}/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(fileName)}";
+        var url = ResolveUrl(
+            $"{DownloadBase}/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(fileName)}",
+            mirror);
         _log.Info("Update", $"发现新版本 {index.Version}，使用{(isPatch ? "增量包" : "完整包")}：{fileName}");
         return new UpdatePlan(currentText, index.Version, selected, isPatch, url);
     }
@@ -262,6 +277,36 @@ public sealed class UpdateService
         var process = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动更新脚本");
         _log.Info("Update", $"已启动更新脚本（PID={process.Id}），等待主程序退出后替换文件");
+    }
+
+    /// <summary>
+    /// 把 GitHub 原始地址改写成镜像地址：未配置镜像时原样返回；
+    /// 没写协议的域名按 https 处理；支持 <c>{url}</c> 占位符，否则按前缀拼接。
+    /// </summary>
+    private static string ResolveUrl(string originalUrl, string? mirrorUrl)
+    {
+        var mirror = (mirrorUrl ?? string.Empty).Trim();
+        if (mirror.Length == 0)
+        {
+            return originalUrl;
+        }
+
+        if (!mirror.Contains("://", StringComparison.Ordinal))
+        {
+            mirror = "https://" + mirror;
+        }
+
+        var resolved = mirror.Contains("{url}", StringComparison.OrdinalIgnoreCase)
+            ? mirror.Replace("{url}", originalUrl, StringComparison.OrdinalIgnoreCase)
+            : mirror.TrimEnd('/') + "/" + originalUrl;
+
+        if (!Uri.TryCreate(resolved, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidDataException("更新镜像站地址无效，请填写 http:// 或 https:// 开头的地址");
+        }
+
+        return resolved;
     }
 
     private static bool TryParseVersion(string? text, out Version version)

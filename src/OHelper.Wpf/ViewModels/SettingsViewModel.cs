@@ -53,7 +53,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     {
         _host = host;
         _trusted = new TrustedDeviceStore(host.Log);
-        _updates = new UpdateService(host.Log);
+        _updates = new UpdateService(host.Log) { MirrorUrl = host.Settings.Current.UpdateMirrorUrl };
 
         LogCategories = new ObservableCollection<LogCategoryOption>(
         [
@@ -976,6 +976,32 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     // ── 关于 / 更新 ───────────────────────────────────────────────────────
 
+    /// <summary>
+    /// 更新镜像 / 加速站前缀：空 = 直连 GitHub；填写后检查 update.json 与下载更新包都会走镜像。
+    /// 修改后清掉已检查出的更新，避免下载仍使用旧地址。
+    /// </summary>
+    public string UpdateMirrorUrl
+    {
+        get => S.UpdateMirrorUrl;
+        set
+        {
+            var normalized = (value ?? string.Empty).Trim();
+            if (string.Equals(S.UpdateMirrorUrl, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Save(s => s.UpdateMirrorUrl = normalized);
+            _updates.MirrorUrl = normalized;
+            if (_pendingUpdate is not null)
+            {
+                _pendingUpdate = null;
+                UpdateStatusText = "镜像站设置已更改，请重新检查更新。";
+                RefreshUpdateState();
+            }
+        }
+    }
+
     public string UpdateStatusText
     {
         get => _updateStatusText;
@@ -1026,6 +1052,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             return;
         }
 
+        _updates.MirrorUrl = S.UpdateMirrorUrl;
         _updateBusy = true;
         _pendingUpdate = null;
         UpdateStatusText = "正在检查更新...";
