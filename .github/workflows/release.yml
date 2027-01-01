@@ -31,13 +31,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: 确认从 main 分支发布
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if ($env:REF_NAME -ne 'main') {
+            throw "Release 只能从 main 分支触发，当前分支：$env:REF_NAME"
+          }
+
       - name: 计算新版本号
         id: ver
         shell: pwsh
         env:
           BUMP: ${{ inputs.bump }}
         run: |
+          $ErrorActionPreference = 'Stop'
           git fetch --tags --force
+          if ($LASTEXITCODE -ne 0) { throw "拉取标签失败（exit=$LASTEXITCODE）" }
           $latestTag = git tag --list 'v*' --sort=-v:refname | Select-Object -First 1
           if ($latestTag) {
             $parts = $latestTag.TrimStart('v').Split('.')
@@ -124,7 +135,9 @@ jobs:
       - name: 发布（Release x64，框架依赖）
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           dotnet publish .\src\OHelper.Wpf\OHelper.Wpf.csproj -c Release -r win-x64 --self-contained false -o dist\OHelper
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败（exit=$LASTEXITCODE）" }
 
       - name: 生成完整包与文件清单
         shell: pwsh
@@ -263,13 +276,20 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ steps.ver.outputs.tag }}'
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add Directory.Build.props
-          git commit -m "chore(release): ${{ steps.ver.outputs.tag }}"
-          git tag "${{ steps.ver.outputs.tag }}"
+          if ($LASTEXITCODE -ne 0) { throw "暂存 Directory.Build.props 失败（exit=$LASTEXITCODE）" }
+          git commit -m "chore(release): $tag"
+          if ($LASTEXITCODE -ne 0) { throw "提交版本号失败（exit=$LASTEXITCODE）" }
+          git tag $tag
+          if ($LASTEXITCODE -ne 0) { throw "创建标签失败：$tag（exit=$LASTEXITCODE）" }
           git push origin "HEAD:refs/heads/$env:REF_NAME"
-          git push origin "${{ steps.ver.outputs.tag }}"
+          if ($LASTEXITCODE -ne 0) { throw "推送版本提交失败（exit=$LASTEXITCODE）" }
+          git push origin $tag
+          if ($LASTEXITCODE -ne 0) { throw "推送标签失败：$tag（exit=$LASTEXITCODE）" }
 
       - name: 创建 GitHub Release
         shell: pwsh
