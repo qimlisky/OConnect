@@ -80,13 +80,6 @@
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal"
                             VerticalAlignment="Center" Margin="0,0,6,0">
-                    <Button x:Name="QuickPanelButton"
-                            Style="{StaticResource TitleBarButton}"
-                            Width="36" FontSize="12"
-                            Content="&#xE8A9;"
-                            ToolTip="快捷面板（文件 / 投屏 / 耳机 / 通知）"
-                            AutomationProperties.Name="打开快捷面板"
-                            Click="OnQuickPanelClick" />
                     <Button x:Name="ThemeButton"
                             Style="{StaticResource TitleBarButton}"
                             Width="36" FontSize="12"

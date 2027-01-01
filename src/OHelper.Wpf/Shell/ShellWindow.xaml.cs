@@ -586,12 +586,9 @@ public partial class ShellWindow : Window
     private void OnThemeClick(object sender, RoutedEventArgs e) => ThemeManager.Toggle();
 
     /// <summary>
-    /// 标题栏「快捷面板」按钮：开一个不占任务栏的悬浮面板。
+    /// 快捷面板：开一个不占任务栏的悬浮面板；托盘左键开着就收，没开就弹。
     /// 面板收起时只 Hide 不 Close，下次从同一位置滑出；只有真正关闭窗口才丢实例。
     /// </summary>
-    private void OnQuickPanelClick(object sender, RoutedEventArgs e) => ToggleQuickPanel();
-
-    /// <summary>面板托盘左键：开着就收，没开就弹。</summary>
     public void ToggleQuickPanel()
     {
         if (_quickPanel is { IsLoaded: true } panel)
