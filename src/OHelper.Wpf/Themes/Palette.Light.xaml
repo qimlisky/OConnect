@@ -5,14 +5,14 @@
         浅色调色板：键名与深色完全一致，ThemeManager 只换这个字典。
 
         视觉方向参考 xiaomi-interconnect（类 HyperOS / MIUI 卡片风）：
-          画布 #F2F3F5（与白色侧栏拉开明度差），侧栏与标题栏 #FFFFFF，卡片 #FFFFFF，输入/次要表面 #EFEFF1；
+          画布 #F7F7F9（与白色侧栏轻微区分），侧栏与标题栏 #FFFFFF，卡片 #FFFFFF，输入/次要表面 #EFEFF1；
           描边 #E5E5E8，分隔更淡；文字用实色灰阶 #202022 / #5E5E64 / #8A8A92；
           强调蓝 #3478F6 只用于主操作、开关和进度，导航选中态使用中性灰叠加层。
         保留原有语义键名，不建立第二套主题系统；强调色仍可由 AccentSettings 切换。
     -->
 
     <!-- 表面 -->
-    <SolidColorBrush x:Key="WindowBgBrush"       Color="#FFF2F3F5" />
+    <SolidColorBrush x:Key="WindowBgBrush"       Color="#FFF7F7F9" />
     <SolidColorBrush x:Key="TitleBarBrush"       Color="#FFFFFFFF" />
     <SolidColorBrush x:Key="NavBgBrush"          Color="#FFFFFFFF" />
     <SolidColorBrush x:Key="CardBrush"           Color="#FFFFFFFF" />
