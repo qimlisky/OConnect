@@ -21,6 +21,10 @@ internal static unsafe class WebpIconDecoder
 
     /// <summary>手机应用图标只按 28~44 DIP 画，原图常是 512×512（1MB 一帧），这里统一缩到 64px。</summary>
     private const int MaxIconSide = 64;
+    private const int MaxBase64Length = 4 * 1024 * 1024;
+    private const int MaxWebpBytes = 3 * 1024 * 1024;
+    private const int MaxDecodedSide = 2048;
+    private const long MaxDecodedPixels = 4_000_000;
 
     public static BitmapSource? ToBitmap(string? base64)
     {
@@ -29,15 +33,30 @@ internal static unsafe class WebpIconDecoder
             return null;
         }
 
-        if (Cache.TryGetValue(base64, out var cached))
+        if (base64.Length > MaxBase64Length)
         {
-            return cached;
+            _nativeError = $"图标 base64 超过上限（{base64.Length} 字符）";
+            return null;
+        }
+
+        lock (Cache)
+        {
+            if (Cache.TryGetValue(base64, out var cached))
+            {
+                return cached;
+            }
         }
 
         BitmapSource? bitmap = null;
         try
         {
             var bytes = Convert.FromBase64String(base64);
+            if (bytes.Length > MaxWebpBytes)
+            {
+                _nativeError = $"WebP 体积超过上限（{bytes.Length} 字节）";
+                return null;
+            }
+
             var bgra = DecodeToBgra(bytes, out var width, out var height);
             if (bgra is not null && width > 1 && height > 1)
             {
@@ -64,12 +83,16 @@ internal static unsafe class WebpIconDecoder
         }
 
         // 缓存以 base64 为 key，理论上每个应用一条；上限只防异常输入把缓存撑大。
-        if (Cache.Count >= 128)
+        lock (Cache)
         {
-            Cache.Clear();
+            if (Cache.Count >= 128)
+            {
+                Cache.Clear();
+            }
+
+            Cache[base64] = bitmap;
         }
 
-        Cache[base64] = bitmap;
         return bitmap;
     }
 
@@ -122,8 +145,13 @@ internal static unsafe class WebpIconDecoder
         width = 0;
         height = 0;
 
-        if (webp.Length == 0 || !EnsureNative())
+        if (webp.Length == 0 || webp.Length > MaxWebpBytes || !EnsureNative())
         {
+            if (webp.Length > MaxWebpBytes)
+            {
+                _nativeError = $"WebP 体积超过上限（{webp.Length} 字节）";
+            }
+
             return null;
         }
 
@@ -180,6 +208,15 @@ internal static unsafe class WebpIconDecoder
                 return null;
             }
 
+            if (width > MaxDecodedSide || height > MaxDecodedSide ||
+                (long)width * height > MaxDecodedPixels)
+            {
+                _nativeError = $"WebP 尺寸超过上限：{width}×{height}";
+                width = 0;
+                height = 0;
+                return null;
+            }
+
             sws = ffmpeg.sws_getContext(
                 width, height, (AVPixelFormat)frame->format,
                 width, height, AVPixelFormat.AV_PIX_FMT_BGRA,
@@ -190,7 +227,7 @@ internal static unsafe class WebpIconDecoder
             }
 
             // 和投屏解码一样：sws_scale 会写 SIMD padding，byte[] 末尾必须留 guard。
-            var bgra = new byte[width * height * 4 + 4096];
+            var bgra = new byte[checked(width * height * 4 + 4096)];
             fixed (byte* dst = bgra)
             {
                 var srcSlice = new byte*[] { frame->data[0], frame->data[1], frame->data[2], frame->data[3] };
@@ -290,7 +327,12 @@ internal static unsafe class WebpIconDecoder
 
     private static IntPtr Resolve(string libraryName, System.Reflection.Assembly assembly, DllImportSearchPath? searchPath)
     {
-        var dir = Path.Combine(AppContext.BaseDirectory, "third_party", "ffmpeg", "bin", "x64");
+        var dir = ffmpeg.RootPath;
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            dir = Path.Combine(AppContext.BaseDirectory, "third_party", "ffmpeg", "bin", "x64");
+        }
+
         foreach (var name in new[] { libraryName, libraryName + ".dll" })
         {
             var full = Path.Combine(dir, name);

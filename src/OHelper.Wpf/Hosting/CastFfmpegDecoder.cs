@@ -22,6 +22,10 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
     /// <summary>解码队列上限（≈400ms@60fps）。只当突发缓冲用，真正的积压按媒体时间判断。</summary>
     private const int MaxQueue = 24;
 
+    /// <summary>单帧宽高/像素上限：防止异常的 H.264 SPS 把 BGRA 缓冲撑爆。</summary>
+    private const int MaxFrameSide = 8192;
+    private const long MaxFramePixels = 16_000_000;
+
     private readonly Action<byte[], int, int> _onFrame;
     private readonly Action<CastHwFrame>? _onHwFrame;
     private readonly Action<string> _log;
@@ -39,6 +43,7 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
     private AVFrame* _probeFrame;
     private AVFrame* _downloadFrame;
     private bool _hwActive;
+    private bool _hwRuntimeFallback;
     private bool _probeFailLogged;
     private bool _downloadFailLogged;
     private int _hwColorKey = -1;
@@ -138,6 +143,7 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
     private byte[]? _bgra;
     private volatile bool _disposed;
     private bool _nativeFailureLogged;
+    private bool _frameSizeWarned;
 
     public CastFfmpegDecoder(Action<byte[], int, int> onFrame, Action<string> log,
         Action<int, int>? onPadding = null, Action<string>? logWarn = null,
@@ -349,6 +355,26 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
         // 整包耗时（解码 + 转换 + 上屏回调）都算进这一窗口的统计里。
         var startedTicks = Stopwatch.GetTimestamp();
 
+        try
+        {
+            DecodePacket(job);
+        }
+        catch (Exception ex) when (_hwActive && !_disposed)
+        {
+            // 少数显卡/驱动能打开 D3D11VA，但实际解码时才报错；如果不尽快切回软解，
+            // WorkerLoop 会一直丢帧，用户只能看到黑屏。
+            _logWarn($"[CAST] D3D11VA 硬解解码失败（{ex.GetType().Name}: {ex.Message}），切换到软解并等待关键帧");
+            SwitchToSoftwareAfterHardwareError();
+            Interlocked.Increment(ref _statDropped);
+            _skipToKeyFrame = true;
+            RequestKeyFrameThrottled();
+        }
+
+        RecordDecodeStats(startedTicks);
+    }
+
+    private void DecodePacket(FrameJob job)
+    {
         var ret = ffmpeg.av_new_packet(_packet, job.Data.Length);
         if (ret < 0)
         {
@@ -392,7 +418,6 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
         }
 
         ReceiveFrames();
-        RecordDecodeStats(startedTicks);
     }
 
     /// <summary>
@@ -418,6 +443,17 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
             gotAny = true;
             try
             {
+                if (!IsReasonableFrameSize(_frame->width, _frame->height))
+                {
+                    if (!_frameSizeWarned)
+                    {
+                        _frameSizeWarned = true;
+                        _logWarn($"[CAST] 视频帧尺寸超出上限（{_frame->width}×{_frame->height}），异常帧直接丢弃");
+                    }
+
+                    continue;
+                }
+
                 // 上一帧还压在 UI 没画走：只解码不转换，省掉这一帧 4~6ms 的 sws 开销。
                 // 参考链照样往前走，只是这一张不必转成 BGRA 交出去。
                 if (ShouldPublish is { } should && !should())
@@ -736,6 +772,11 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
 
     private void EmitSoftware(AVFrame* frame, int width, int height, int outWidth, int outHeight)
     {
+        if (!IsReasonableFrameSize(width, height) || !IsReasonableFrameSize(outWidth, outHeight))
+        {
+            return;
+        }
+
         if (_sws == null || _outWidth != outWidth || _outHeight != outHeight || frame->format != _format)
         {
             if (_sws != null)
@@ -764,7 +805,7 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
 
             // 关键：sws_scale 会写到“逻辑长度”之后（SIMD padding）。这里必须留 guard，
             // 否则每帧都越过 byte[] 末尾，堆被踩坏后表现为随机 coreclr 闪退。
-            _bgra = new byte[outWidth * outHeight * 4 + 4096];
+            _bgra = new byte[checked(outWidth * outHeight * 4 + 4096)];
         }
 
         // YUV -> RGB 的色彩空间 / 量化范围对齐（放在 sws 建好之后、sws_scale 之前）。
@@ -896,6 +937,13 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
         }
 
         return fmt[0];
+    }
+
+    private static bool IsReasonableFrameSize(int width, int height)
+    {
+        return width > 0 && height > 0 &&
+               width <= MaxFrameSide && height <= MaxFrameSide &&
+               (long)width * height <= MaxFramePixels;
     }
 
     /// <summary>
@@ -1420,50 +1468,128 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
             return;
         }
 
-        var codec = ffmpeg.avcodec_find_decoder(AVCodecID.AV_CODEC_ID_H264);
-        if (codec == null)
+        try
         {
-            throw new InvalidOperationException("FFmpeg 没有 H.264 解码器");
-        }
-
-        _ctx = AllocCodecContext(codec);
-
-        // 先尝试 D3D11VA 硬解；任何一步失败都只记一行警告，继续按原来的纯软解打开解码器。
-        TryEnableHardware();
-
-        var ret = ffmpeg.avcodec_open2(_ctx, codec, null);
-        if (ret < 0 && _hwActive)
-        {
-            // 少数显卡/驱动会在打开阶段拒绝 D3D11VA 硬解：换一个干净的上下文重新按软解打开。
-            _logWarn($"[CAST] D3D11VA 硬解打开失败（{ret}），回退软解重试");
-            _hwRenderer?.Dispose();
-            _hwRenderer = null;
-            if (_hwDevice != null)
+            var codec = ffmpeg.avcodec_find_decoder(AVCodecID.AV_CODEC_ID_H264);
+            if (codec == null)
             {
-                var hw = _hwDevice;
-                ffmpeg.av_buffer_unref(&hw);
-                _hwDevice = null;
+                throw new InvalidOperationException("FFmpeg 没有 H.264 解码器");
             }
 
-            _hwActive = false;
-            var failed = _ctx;
-            ffmpeg.avcodec_free_context(&failed);
-            _ctx = null;
             _ctx = AllocCodecContext(codec);
-            ret = ffmpeg.avcodec_open2(_ctx, codec, null);
+
+            // 先尝试 D3D11VA 硬解；任何一步失败都只记一行警告，继续按原来的纯软解打开解码器。
+            TryEnableHardware();
+
+            var ret = ffmpeg.avcodec_open2(_ctx, codec, null);
+            if (ret < 0 && _hwActive)
+            {
+                // 少数显卡/驱动会在打开阶段拒绝 D3D11VA 硬解：换一个干净的上下文重新按软解打开。
+                _logWarn($"[CAST] D3D11VA 硬解打开失败（{ret}），回退软解重试");
+                ReleaseDecoderCore();
+                ReleaseHardwareAfterInitFailure();
+                _ctx = AllocCodecContext(codec);
+                ret = ffmpeg.avcodec_open2(_ctx, codec, null);
+            }
+
+            if (ret < 0)
+            {
+                throw new InvalidOperationException($"avcodec_open2={ret}");
+            }
+
+            _frame = ffmpeg.av_frame_alloc();
+            _packet = ffmpeg.av_packet_alloc();
+            if (_frame == null || _packet == null)
+            {
+                throw new InvalidOperationException("av_frame_alloc/av_packet_alloc 返回空");
+            }
+        }
+        catch
+        {
+            ReleaseDecoderCore();
+            if (_hwActive)
+            {
+                ReleaseHardwareAfterInitFailure();
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>释放解码器本体；已交给 UI 的 D3D 渲染器和设备引用不在这里动。</summary>
+    private void ReleaseDecoderCore()
+    {
+        if (_sws != null)
+        {
+            ffmpeg.sws_freeContext(_sws);
+            _sws = null;
         }
 
-        if (ret < 0)
+        if (_probeFrame != null)
         {
-            throw new InvalidOperationException($"avcodec_open2={ret}");
+            var probe = _probeFrame;
+            _probeFrame = null;
+            ffmpeg.av_frame_free(&probe);
         }
 
-        _frame = ffmpeg.av_frame_alloc();
-        _packet = ffmpeg.av_packet_alloc();
-        if (_frame == null || _packet == null)
+        if (_downloadFrame != null)
         {
-            throw new InvalidOperationException("av_frame_alloc/av_packet_alloc 返回空");
+            var download = _downloadFrame;
+            _downloadFrame = null;
+            ffmpeg.av_frame_free(&download);
         }
+
+        if (_frame != null)
+        {
+            var frame = _frame;
+            _frame = null;
+            ffmpeg.av_frame_free(&frame);
+        }
+
+        if (_packet != null)
+        {
+            var packet = _packet;
+            _packet = null;
+            ffmpeg.av_packet_free(&packet);
+        }
+
+        if (_ctx != null)
+        {
+            var ctx = _ctx;
+            _ctx = null;
+            ffmpeg.avcodec_free_context(&ctx);
+        }
+
+        _bgra = null;
+        _outWidth = 0;
+        _outHeight = 0;
+        _format = -1;
+        _colorKey = -1;
+        _hwColorKey = -1;
+    }
+
+    private void ReleaseHardwareAfterInitFailure()
+    {
+        _hwRenderer?.Dispose();
+        _hwRenderer = null;
+        if (_hwDevice != null)
+        {
+            var hwDevice = _hwDevice;
+            _hwDevice = null;
+            ffmpeg.av_buffer_unref(&hwDevice);
+        }
+
+        _hwActive = false;
+    }
+
+    private void SwitchToSoftwareAfterHardwareError()
+    {
+        // 解码线程不能立刻 Dispose 渲染器/设备：UI 线程可能还拿着上一帧的 CastHwFrame 在用。
+        // 标记损坏后保留到 Dispose()（等解码线程退出）再释放。
+        _hwRuntimeFallback = true;
+        _hwActive = false;
+        _hwRenderer?.MarkBroken("D3D11VA 硬解解码失败，已切换软解");
+        ReleaseDecoderCore();
     }
 
     private AVCodecContext* AllocCodecContext(AVCodec* codec)
@@ -1491,7 +1617,7 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
 
     private void TryEnableHardware()
     {
-        if (_onHwFrame is null)
+        if (_onHwFrame is null || _hwRuntimeFallback)
         {
             return;
         }
@@ -1736,7 +1862,12 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
 
     private static IntPtr Resolve(string libraryName, System.Reflection.Assembly assembly, DllImportSearchPath? searchPath)
     {
-        var dir = Path.Combine(AppContext.BaseDirectory, "third_party", "ffmpeg", "bin", "x64");
+        var dir = ffmpeg.RootPath;
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            dir = Path.Combine(AppContext.BaseDirectory, "third_party", "ffmpeg", "bin", "x64");
+        }
+
         foreach (var name in new[] { libraryName, libraryName + ".dll" })
         {
             var full = Path.Combine(dir, name);

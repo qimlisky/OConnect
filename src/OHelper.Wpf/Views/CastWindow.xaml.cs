@@ -94,7 +94,14 @@ public partial class CastWindow : Window
 
     public void SetFrame(byte[] bgra, int width, int height)
     {
-        if (width <= 1 || height <= 1 || bgra.Length < width * height * 4)
+        if (width <= 1 || height <= 1)
+        {
+            return;
+        }
+
+        var stride = (long)width * 4;
+        var requiredBytes = stride * height;
+        if (stride > int.MaxValue || requiredBytes > int.MaxValue || bgra.Length < requiredBytes)
         {
             return;
         }
