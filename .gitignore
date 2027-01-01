@@ -494,8 +494,8 @@ dist/
 !src/OHelper.Wpf/icon/*.ico
 
 # ── 原生依赖（third_party）：二进制不进版本库，说明/许可必须进 ──
-# FFmpeg 8.1 shared（avcodec + swscale / avutil / swresample，约 132 MB）：
-#   从 BtbN FFmpeg-Builds 的 ffmpeg-n8.1-latest-win64-*-shared-8.1.zip 解出 4 个 dll，
+# FFmpeg 8.1.4 shared（avcodec + swscale / avutil / swresample，约 4.7 MB）：
+#   从 OHelper-FFmpeg Release v8.1.4-1.0 解出 4 个 dll，
 #   放到 third_party/ffmpeg/bin/x64/（见 third_party/README.md）。
 third_party/ffmpeg/bin/
 # libheif 1.20.2 自包含单文件（约 12 MB，HEIC / AVIF 预览）：
