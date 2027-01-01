@@ -274,9 +274,18 @@
                             Click="OnSubtitleClicked">
                         <StackPanel>
                             <Border Style="{StaticResource TileCircle}">
-                                <TextBlock Text="&#xE8D6;" FontFamily="{StaticResource IconFontFamily}"
-                                           FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <!-- 字幕图标：圆角屏幕 + 两条字幕线，避免 MDL2 音符字形造成误解 -->
+                                <Viewbox Width="22" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Canvas Width="24" Height="20">
+                                        <Path Data="M4.5 3h15a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"
+                                              Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.6"
+                                              StrokeLineJoin="Round" Fill="Transparent" />
+                                        <Path Data="M7 11.5h4" Stroke="{DynamicResource TextSecondaryBrush}"
+                                              StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        <Path Data="M12.5 11.5h4.5" Stroke="{DynamicResource TextSecondaryBrush}"
+                                              StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    </Canvas>
+                                </Viewbox>
                             </Border>
                             <TextBlock Text="字幕" FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"
                                        Foreground="{DynamicResource TextSecondaryBrush}" />
