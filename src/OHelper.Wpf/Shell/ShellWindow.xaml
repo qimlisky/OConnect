@@ -9,6 +9,7 @@
         WindowStyle="None"
         ResizeMode="CanResize"
         Background="{DynamicResource WindowBgBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         FontFamily="{StaticResource UiFontFamily}"

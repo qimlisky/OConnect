@@ -60,6 +60,50 @@
         </Setter>
     </Style>
 
+    <!-- ============================ 单选按钮 ============================ -->
+    <!-- 默认 WPF 单选按钮在深色主题下会变成刺眼的白色实心圆，这里统一改成跟随主题的自绘样式；
+         其它显式指定 NavItem / SegmentItem / Chip 样式的单选按钮不受影响。 -->
+    <Style TargetType="{x:Type RadioButton}">
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+        <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{DynamicResource AppFocusVisual}" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type RadioButton}">
+                    <StackPanel Orientation="Horizontal" Background="Transparent">
+                        <Grid Width="18" Height="18" Margin="0,0,8,0" VerticalAlignment="Center">
+                            <Ellipse x:Name="Ring" Width="18" Height="18"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     Fill="Transparent"
+                                     Stroke="{DynamicResource TextSecondaryBrush}"
+                                     StrokeThickness="1.5" />
+                            <Ellipse x:Name="Dot" Width="8" Height="8"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     Fill="{DynamicResource AccentBrush}"
+                                     Visibility="Collapsed" />
+                        </Grid>
+                        <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource AccentBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource AccentBrush}" />
+                            <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- ============================ 标题栏按钮 ============================ -->
     <Style x:Key="TitleBarButton" TargetType="{x:Type Button}">
         <Setter Property="Width" Value="46" />
