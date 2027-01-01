@@ -8,7 +8,7 @@
 
 ## 仓库外的工具：scrcpy
 
-投屏工具 scrcpy 不在仓库内。`OHelper.Wpf.csproj` 在 `..\..\..\tools\scrcpy\scrcpy.exe` 存在时把它复制到输出目录 `tools\scrcpy\`（本机路径 `D:\Oppo-Connect\tools\scrcpy`）。缺失不会导致编译失败，但依赖 scrcpy 的设备/应用投屏功能不可用；新机器需自行准备。
+投屏工具 scrcpy 不在仓库内。`OHelper.Wpf.csproj` 在 `..\..\..\tools\scrcpy\scrcpy.exe` 存在时把它复制到输出目录 `tools\scrcpy\`（相对于 `src\OHelper.Wpf` 的仓库上级目录 `tools\scrcpy`）。缺失不会导致编译失败，但依赖 scrcpy 的设备/应用投屏功能不可用；新机器需自行准备。
 
 ## 为什么二进制不进 git
 
@@ -40,8 +40,8 @@
 （`third_party\ffmpeg\bin\x64\`、`third_party\libheif\win-x64\`）拷到输出目录。
 
 > **路径不能改**：这些 dll 不在 exe 同级，代码是显式按相对路径加载的 ——
-> FFmpeg 由 `Hosting/CastFfmpegDecoder.cs` 设置 `ffmpeg.RootPath` + `SetDllImportResolver`，
-> libheif 由 `OHelper.Core/Media/HeifDecoder.cs` 的四条探测路径找。改成别的目录会直接
+> FFmpeg 由 `src/OHelper.Wpf/Hosting/CastFfmpegDecoder.cs` 设置 `ffmpeg.RootPath` + `SetDllImportResolver`，
+> libheif 由 `src/OHelper.Core/Media/HeifDecoder.cs` 的四条探测路径找。改成别的目录会直接
 > 报 `0x8007007E`（找不到指定的模块），这和「缺 dll」看起来一模一样，别浪费时间。
 
 ## 许可与分发
@@ -60,5 +60,5 @@
 
 1. 保留全部 `NOTICE.md` 与许可证原文，并给出源码获取地址；
 2. FFmpeg 已使用自建 LGPL 精简构建，不再引入 GPL 构建；
-3. 本项目自身的代码是「保留所有权利」（见根目录 `README.md`「版权与许可」），
-   与 `src/OHelper.Wpf/Earbuds` 那部分 GPL-3.0 代码分别处理。
+3. 本项目自身代码以 **AGPL-3.0** 发布（见根目录 `README.md`「版权与许可」与 `LICENSE`）；
+   `src/OHelper.Wpf/Earbuds/` 中源自 TwsController 的 GPL-3.0 部分保留其许可声明，与 AGPL-3.0 兼容。

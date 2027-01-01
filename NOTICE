@@ -1,5 +1,5 @@
 OHelper
-Copyright (C) 2026 qimlisky
+Copyright (C) 2027 qimlisky
 
 本程序是自由软件：你可以依照 GNU Affero General Public License 第 3 版
 （AGPL-3.0-only）的条款重新分发和/或修改它。许可证全文见同目录的 LICENSE 文件。
@@ -31,7 +31,7 @@ Copyright (C) 2026 qimlisky
 - src/OHelper.Wpf/Earbuds/ 的设备层移植自同作者的 TwsController（GPL-3.0），
   这部分及其衍生作品按 GPL-3.0 分发。
   https://github.com/qimlisky/TwsController
-- 小米 / Redmi 协议部分参考 MiBudsController（作者 FallenLeeeee，MIT），
+- 小米 / Redmi 协议部分参考 MiBudsController（作者 FallenLeeee，MIT），
   已保留其版权与许可声明。
   https://github.com/FallenLeeee/MiBudsController
 - 其他参考项目：NobleS205/vivotwscontrollerforwin11（GPL-3.0-only，项目基础）
@@ -66,5 +66,5 @@ Copyright (C) 2026 qimlisky
 5. 商标
 ------------------------------------------------------------------------
 本项目与 OPPO / 一加 / 真我 / 华为 / 荣耀 / 小米等厂商无隶属关系，
-相关商标归各自所有者。界面使用系统字体（Segoe UI Variable / Segoe MDL2 Assets），
+相关商标归各自所有者。界面使用系统字体（Segoe UI Variable / Microsoft YaHei UI / Cascadia Mono / Segoe MDL2 Assets），
 不随程序分发字体文件。

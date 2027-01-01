@@ -76,7 +76,7 @@ dotnet build .\OHelper.Wpf.sln -c Release
 - 编之前先把 OHelper 完全退出，否则 DLL 被占用，复制阶段失败（`PRI210 / 0x800704c8`）。
 - 启动后看日志里的 `[App] Core DLL：… | 时间 | 版本`：时间不是本次构建时间，说明跑的还是旧 DLL。
 - **Windows SDK 投影程序集**：`OHelper.Wpf.csproj` 通过 `HintPath` 直接引用 NuGet 缓存中的 `Microsoft.Windows.SDK.NET.Ref 10.0.19041.87`（`Microsoft.Windows.SDK.NET.dll`、`WinRT.Runtime.dll`），不是 `PackageReference`，`dotnet restore` 不会自动拉取。新机器首次构建前要先把它解压到全局 NuGet 缓存的 `microsoft.windows.sdk.net.ref\10.0.19041.87\` 目录（需包含 `lib\net9.0\` 下的两个 dll）。可用 `dotnet nuget locals global-packages --list` 确认实际缓存目录，也可通过 MSBuild 属性 `WindowsSdkNetRefDir` 指向包含这两个 DLL 的其他目录；`release.yml` 的“准备原生依赖”步骤会自动处理默认缓存目录。缺了会先报 MSB3245 警告，随后因找不到 WinRT 类型而编译失败。
-- **scrcpy**：不在仓库内。`OHelper.Wpf.csproj` 在 `..\..\..\tools\scrcpy\scrcpy.exe` 存在时把它复制到输出目录 `tools\scrcpy\`（本机路径 `D:\Oppo-Connect\tools\scrcpy`）。缺失不会导致编译失败，但依赖 scrcpy 的设备/应用投屏功能不可用；新机器需自行准备。
+- **scrcpy**：不在仓库内。`OHelper.Wpf.csproj` 在 `..\..\..\tools\scrcpy\scrcpy.exe` 存在时把它复制到输出目录 `tools\scrcpy\`（相对于 `src\OHelper.Wpf` 的仓库上级目录，例如仓库在 `D:\Oppo-Connect\wpf` 时对应 `D:\Oppo-Connect\tools\scrcpy`）。缺失不会导致编译失败，但依赖 scrcpy 的设备/应用投屏功能不可用；新机器需自行准备。
 - `third_party\ffmpeg` 与 `third_party\libheif` 不进库，缺了不报编译错、只在运行时报加载失败
   （恢复办法见 [`../third_party/README.md`](../third_party/README.md)）。
 - **对 Agent 助手**：没有用户在当前对话明确授权时，不执行任何构建命令（`dotnet build/publish/run`、`msbuild`），不启动程序、不实机测试；只做静态检查并在交接里说明“未编译、未真机验证”。项目或会话规则另有要求时以项目规则为准。
@@ -86,7 +86,7 @@ dotnet build .\OHelper.Wpf.sln -c Release
 ## 5. 耳机（Earbuds）
 
 快捷面板里的「耳机」格来自耳机设备层，目录与协议见 `src/OHelper.Wpf/Earbuds/README.md`。
-主窗口标题栏按钮打开的是快捷面板；耳机内容在快捷面板的耳机格内展开，连接耳机后会自动弹出快捷面板的精简耳机卡，设置里的自动扫描命中耳机时也可直接展开（自动扫描默认关闭，开启后生效）。
+快捷面板从托盘图标或托盘菜单打开（主窗口标题栏不再放快捷面板按钮）；耳机内容在快捷面板的耳机格内展开，连接耳机后会自动弹出快捷面板的精简耳机卡，设置里的自动扫描命中耳机时也可直接展开（自动扫描默认关闭，开启后生效）。
 
 ---
 
@@ -95,7 +95,7 @@ dotnet build .\OHelper.Wpf.sln -c Release
 版本号只写在一处：仓库根 `Directory.Build.props` 的 `<Version>`（SemVer：`MAJOR.MINOR.PATCH`）。
 `OHelper.Wpf` 与 `OHelper.Core` 都继承它，程序集版本为 `X.Y.Z.0`，设置页关于里显示 `X.Y.Z`。
 
-发布只走 `.github/workflows/release.yml`（手动触发）：Actions → Release → Run workflow，选择递增类型。流程为：按最近一个 `v*` 标签（没有则按 `Directory.Build.props`）计算新版本号 → 改写 `Directory.Build.props` → 下载 FFmpeg / libheif 原生 dll，并把 `Microsoft.Windows.SDK.NET.Ref` 解压进 NuGet 缓存 → `dotnet publish`（Release，win-x64，框架依赖）→ 在 `dist/` 生成发布物 → 提交版本号、打 `vX.Y.Z` 标签并推送 → 使用 `docs/更新日志.md` 作为说明创建 GitHub Release → 清空 `docs/更新日志.md` 并提交推送到触发分支，开始累积下一版本的更新条目 → 将 `main` 自动合并回 `develop`（触发分支不是 `main` 时跳过；有冲突则工作流失败，需手动处理）。
+发布只走 `.github/workflows/release.yml`（手动触发）：Actions → Release → Run workflow，选择递增类型。工作流开头先校验触发分支必须是 `main`（非 `main` 直接失败）。流程为：按最近一个 `v*` 标签（没有则按 `Directory.Build.props`）计算新版本号 → 改写 `Directory.Build.props` → 下载 FFmpeg / libheif 原生 dll，并把 `Microsoft.Windows.SDK.NET.Ref` 解压进 NuGet 缓存 → `dotnet publish`（Release，win-x64，框架依赖）→ 在 `dist/` 生成发布物 → 提交版本号、打 `vX.Y.Z` 标签并推送 `main` → 使用 `docs/更新日志.md` 作为说明创建 GitHub Release → 清空 `docs/更新日志.md` 并提交推送到 `main`，开始累积下一版本的更新条目 → 将 `main` 自动合并回 `develop`（有冲突则工作流失败，需手动处理）。
 
 Release 附件包括：
 
@@ -117,11 +117,11 @@ Release 附件包括：
 发布注意：
 
 - 修改工作流后使用 **Run workflow 重新发起一次**，不要重跑旧的失败 run。
-- 发布时明确从 `main` 发起（git push 会把版本提交写回触发分支）；`develop` / `develop-local` 不要触发 Release。
+- 发布时明确从 `main` 发起（工作流会校验，非 `main` 直接失败；git push 会把版本提交写回 `main`）；`develop` / `develop-local` 不要触发 Release。
 - 下载/检查上一版本 manifest 的步骤要正确设置退出码，不能把“上一版没有 manifest，只发完整包和 `update.json`”误判为任务失败。
 - **标签已推送但创建 Release 失败**：工作流没有回滚步骤，标签和版本提交已经留在远端，直接重跑会以这个新标签为基准再升一版。先修复失败原因，再为现有标签手动创建 Release 并补齐附件；或者删除该标签、回退版本提交后重新 Run workflow。
 - FFmpeg 等原生依赖在工作流中固定下载地址与版本，避免上游变动导致构建不可复现。
-- `docs/更新日志.md` 只写面向用户的更新条目，不要写维护说明；每次创建 Release 后工作流会自动清空它并提交到触发分支，之后提交到 `develop` 的新改动继续写进该文件，直到下一次版本更新。
+- `docs/更新日志.md` 只写面向用户的更新条目，不要写维护说明；每次创建 Release 后工作流会自动清空它并提交到 `main`，之后提交到 `develop` 的新改动继续写进该文件，直到下一次版本更新。
 - 发布完成后工作流会把 `main` 自动合并回 `develop`，保持版本号和更新日志同步；如果两边都改了同一个文件导致冲突，自动合并会失败并停住，需要手动解决冲突后推送。
 
 ---
@@ -244,4 +244,7 @@ Release 附件包括：
 - 未编译、未真机验证的改动必须如实说明，不要写成“已修好”或“已验证”。
 - 交接说明写清楚改了哪些文件、改了什么、需要重点验证什么。
 - 改动涉及新文件/新设置/新外部写入时，对照本文件第 7～11 节逐项检查是否漏了文档或许可记录。
-- **可重复静态检查**：仓库根目录执行 `pwsh -File .\tests\Check-Conventions.ps1`。脚本不编译、不启动程序，按当前实现检查疑似非事件 `async void`（按方法名启发式判断）、常规界面 `MessageBox`、同步 `.Result` / `.Wait()` / `GetAwaiter().GetResult()`、小数字号、部分写死画刷、指定非标准控件圆角（5 / 7 / 9 / 11 / 12 / 14）和双主题键名；同步等待的存量基线以“文件 + 原语句”形式列在脚本里，只拦新增。自动检查只覆盖脚本明确实现的文本规则，存在命名判断和规则覆盖边界，不替代人工审查，也不等于编译、单元测试或真机验证；新增可自动判断的约定时同步补进脚本，并同步更新这里的检查范围。
+- **可重复静态检查**：仓库根目录执行 `pwsh -File .\tests\Check-Conventions.ps1`。脚本不编译、不启动程序，按当前实现检查疑似非事件 `async void`（按方法名启发式判断）、常规界面 `MessageBox`、同步 `.Result` / `.Wait()` / `GetAwaiter().GetResult()`、小数字号、部分写死画刷、指定非标准控件圆角（5 / 7 / 9 / 11 / 12 / 14）和双主题键名；同步等待的存量基线以“文件 + 原语句”形式列在脚本里，只拦新增。自动检查只覆盖脚本明确实现的文本规则，存在命名判断和规则覆盖边界，不替代人工审查，也不等于编译、单元测试或真机验证；新增可自动判断的约定时同步补进脚本，并同步更新这里的检查范围。  
+
+  
+最后，如果你发现本仓库的代码并没有完全按照规范编写时，代表我用的AI水平不够

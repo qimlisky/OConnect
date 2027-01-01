@@ -1,4 +1,4 @@
-# OHelper（WPF 版）
+# OHelper 手机互联工具
 
 在 Windows 上跟 OPPO / 一加 / realme 手机互传文件、同步通知与剪贴板、投屏、看耳机电量并且控制——
 界面用 **WPF / .NET 10** 从零搭出来。  
@@ -25,7 +25,7 @@
 - 技术栈：.NET 10 / WPF / C#
 - 目标系统：Windows 10 2004+（推荐 Windows 11）
 - 当前形态：可运行的测试版，主要页面已接真实数据，少数功能仍在补（见 [`docs/已知限制.md`](docs/已知限制.md)）
-- 界面：简体中文，默认浅色，窗口 960×640，左侧导航可收起
+- 界面：简体中文，默认跟随系统浅色 / 深色主题，窗口 960×640，左侧导航可收起
 
 要说有点吧，可能就是没那么臃肿，占运行内存小，像要什么可以向AI许愿  
 这个软件可能还有很多问题，慢慢修吧  
@@ -38,16 +38,17 @@ arm64版本还没优化，等有人提了再说吧
 
 | 模块 | 状态 |
 | --- | --- |
-| 设备发现与连接 | 局域网发现 / 刷新 / 连接 / 断开 / 复制地址 / 忘记设备 |
-| 文件浏览与传输 | 官方 `file.*` 协议：一级菜单、目录、分类、相册；上传 / 下载 / 新建 / 重命名 / 删除 / 队列；预览、拖拽上传 |
-| 通知中心 | 通知列表（含应用图标）、按应用过滤 / 静音、弹出样式与停留时间、提示音、连接前存量通知；相关设置统一在「通知」页内 |
-| 剪贴板同步 | 双向（手机 ↔ PC），走官方 AF 通道 |
-| 投屏 | 官方 ODMF(7236) + FFmpeg H.264 软解，独立投屏窗口 |
-| scrcpy | 设备 / 应用列表、虚拟屏、参数、命令行、启动 / 停止（独立栏目） |
-| 耳机 | 华为 / OPPO / Redmi / 演示模式：电量、降噪、EQ、查找、多设备 |
-| 快捷面板 | 设备行 + 状态灯 + 投屏卡 + 应用投屏 + 3×2 宫格 + 耳机页 + 字幕 |
-| 托盘 | 两枚图标：主程序（双击开主窗）+ 快捷面板（双击开关面板），右键菜单、Explorer 重启后重挂 |
-| 日志 / 设置 | 级别筛选、导出 zip 诊断包；主题、托盘、开机自启、数据位置、端口占用（通知策略在「通知」页内设置） |
+| 设备发现与连接 | 局域网发现 / 刷新 / 连接 / 断开 / 复制地址 / 忘记设备；支持「无感连接」与「有感连接」，受信任设备可自动重连 |
+| 文件浏览与传输 | 官方 `file.*` 协议：一级菜单、目录、分类、相册；上传 / 下载 / 新建 / 重命名 / 删除 / 队列；预览、拖拽上传；任务串行执行、连接建立前的可重试错误自动重试；支持 `--send` 命令行快速发送与右键「发送到手机」 |
+| 通知中心 | 通知列表（含应用图标）、按应用过滤 / 静音、白名单 / 黑名单、弹出样式与停留时间、提示音、连接前存量通知；相关设置统一在「通知」页内 |
+| 剪贴板同步 | 双向（手机 ↔ PC），走官方 AF 通道；默认关闭，可在设置页开启 |
+| 投屏 | 官方 ODMF(7236) 整屏 / 应用投屏；FFmpeg 8.1.4 自建 LGPL 精简库，优先 D3D11VA 硬解、失败自动回退软解 |
+| scrcpy | 设备 / 应用列表、按需镜像或虚拟屏、参数与命令行、启动 / 停止（独立栏目，需自行准备 scrcpy） |
+| 耳机 | 华为 / OPPO / Redmi / 演示模式：电量、降噪、EQ、查找、多设备；支持自动扫描已连接的受支持耳机 |
+| 快捷面板 | 从托盘图标 / 托盘菜单打开：设备行 + 状态灯 + 投屏卡 + 应用投屏 + 3×2 宫格 + 耳机页 + 字幕 |
+| 托盘 | 两枚图标：主程序（显示主窗）+ 快捷面板；支持关闭最小化到托盘、启动时后台运行、Explorer 重启后重挂 |
+| 日志与诊断 | 日志页支持级别筛选、只看程序、自动滚动；设置页可按类别额外记录 Info 日志；支持导出 zip 诊断包，以及端口占用检测与处理 |
+| 设置 | 主题 / 强调色、开机自启、托盘行为、连接方式与受信任设备、共享 / 下载目录、右键「发送到手机」、剪贴板同步、数据与日志、检查更新（完整包 / 增量包，可填更新镜像 / 加速站） |
 
 ---
 
@@ -63,14 +64,21 @@ dotnet build .\OHelper.Wpf.sln -c Debug
 
 - `third_party\ffmpeg\bin\x64\*.dll`（约 4.7 MB）—— 投屏用，说明见 [`third_party/ffmpeg/NOTICE.md`](third_party/ffmpeg/NOTICE.md)
 - `third_party\libheif\win-x64\libheif.dll`（约 12 MB）—— HEIC / HEIF / AVIF 预览用，说明见 [`third_party/libheif/NOTICE.md`](third_party/libheif/NOTICE.md)
+- 仓库外的 `tools\scrcpy\scrcpy.exe`（不在仓库内）—— scrcpy 页使用；存在时构建会复制到输出目录，缺失不影响编译，但 scrcpy 相关功能不可用，需自行准备
 
-**构建不会报错，但运行时会报「加载失败」**。恢复办法见
+**原生库缺失时构建不会报错，但运行时会报「加载失败」**。恢复办法见
 [`third_party/README.md`](third_party/README.md)。
 
 Release 发布（框架依赖，目标机需装 .NET 10 运行时）：
 
 ```powershell
 dotnet publish .\src\OHelper.Wpf\OHelper.Wpf.csproj -c Release -r win-x64 --self-contained false
+```
+
+命令行快速发送文件或目录（程序未运行会启动并在手机连上后入队，已运行会转发给现有实例，不额外唤起窗口）：
+
+```powershell
+.\OHelper.exe --send "D:\path\to\file.zip" "D:\path\to\folder"
 ```
 
 ---
@@ -87,20 +95,23 @@ src/OHelper.Wpf/
   Hosting/      Core 服务装配、命令与值转换、托盘
   Interop/      DWM 圆角、深色标题栏
   Assets/       图标与耳机产品图
-src/OHelper.Core/   逻辑层（Net / Transfer / Cast / Devices / Discovery / Media …）
-third_party/         FFmpeg 与 libheif 原生 dll（不进库，见其 README）
-docs/                开发约定、排障手册、文件页说明、已知限制、托盘图标说明
+src/OHelper.Core/   逻辑层（Net / Transfer / Cast / Devices / Discovery / Media / Updates …）
+third_party/         FFmpeg、libheif 等原生依赖（dll 不进库，见其 README）与 Arke 图标来源说明
+tests/               静态开发约定检查（Check-Conventions.ps1）
+docs/                开发约定、排障手册、文件页说明、已知限制、卸载缓存、版权与许可、更新日志
 ```
 
 ## 数据与日志
 
-默认数据都放在程序目录下的 `data\`（便携）；想放到用户目录，可在「设置 → 数据位置」切到 AppData，下次启动生效并迁移配置
+默认数据都放在程序目录下的 `data\`（便携）；想放到用户目录，可在「设置 → 数据与日志」切到 AppData，下次启动生效并迁移配置
 （落到 `%LOCALAPPDATA%\OHelper`）。旧版耳机配置 `%APPDATA%\VivoPodsCC\config.ini`
 会在首次启动时自动复制一份过来。
 
+日志默认只记录错误；可在「设置 → 数据与日志」调整全局日志级别，或按类别勾选需要额外记录 Info 日志的模块（未勾选模块仍按全局级别记录，警告和错误始终保存，「程序健康 / 崩溃」记录始终保留）。日志页顶部的「日志设置」按钮可直接跳到这一设置卡片。
+
 **排障看这里**：[`docs/排障手册.md`](docs/排障手册.md) —— 日志在哪、哪些日志会落盘、
-怎么抓一份现场。最常见的坑：`LogSaveCategories` 默认是空数组，**Info 一条都不落盘**，
-所以「打了日志却看不到」通常不是代码没跑。
+怎么抓一份现场。日志页顶部「导出诊断」会把最近的日志、配置与环境信息打包到桌面的
+`OHelper-diagnostics-yyyyMMdd-HHmmss.zip`，出问题直接发这个文件即可。
 
 ---
 
@@ -112,13 +123,15 @@ docs/                开发约定、排障手册、文件页说明、已知限�
 | [`docs/排障手册.md`](docs/排障手册.md) | 日志位置、落盘规则、抓现场步骤、常见现象 |
 | [`docs/文件页.md`](docs/文件页.md) | 文件页两栏结构、进入时序、改动注意点与参数 |
 | [`docs/已知限制.md`](docs/已知限制.md) | 当前版本的已知限制 |
+| [`docs/卸载缓存.md`](docs/卸载缓存.md) | 卸载后残留的缓存、快捷方式、注册表项与数据目录 |
 | [`docs/版权与许可.md`](docs/版权与许可.md) | 各部分版权归属、第三方组件许可与分发义务 |
+| [`docs/更新日志.md`](docs/更新日志.md) | 当前版本面向用户的更新内容（Release 说明来源） |
 
 ---
 
 ## 版权与许可
 
-**Copyright © 2026 qimlisky.** 本项目以 **GNU Affero General Public License v3.0（AGPL-3.0）** 发布，
+**Copyright © 2027 qimlisky.** 本项目以 **GNU Affero General Public License v3.0（AGPL-3.0）** 发布，
 全文见 [`LICENSE`](LICENSE)，第三方组件与来源声明见 [`NOTICE`](NOTICE)。
 
 - 界面图标（`src/OHelper.Wpf/Themes/ArkeIcons.xaml`）来自 [**Arke**](https://github.com/Koimsurai/Arke)（Koimsurai，AGPL-3.0-only），
@@ -126,7 +139,7 @@ docs/                开发约定、排障手册、文件页说明、已知限�
   [**xiaomi-interconnect**](https://github.com/YunZiA/xiaomi-interconnect)（YunZiA，AGPL-3.0）；
 - `src/OHelper.Wpf/Earbuds/` 的设备层移植自同作者的 [**TwsController**](https://github.com/qimlisky/TwsController)（GPL-3.0），
   Redmi 协议部分参考 [**MiBudsController**](https://github.com/FallenLeeee/MiBudsController)（FallenLeeee，MIT）；
-- [**libheif**](https://github.com/strukturag/libheif)（LGPL-3.0）与 [**FFmpeg**](https://ffmpeg.org) 的声明见 `third_party/` 各自目录下的 `NOTICE.md`。
+- [**libheif**](https://github.com/strukturag/libheif)（LGPL-3.0）与 [**FFmpeg**](https://ffmpeg.org) 8.1.4（[OHelper-FFmpeg](https://github.com/qimlisky/OHelper-FFmpeg) 自建 LGPL 精简共享库）的声明见 `third_party/` 各自目录下的 `NOTICE.md`。
 
 各组件版权归属、许可与分发义务的详细说明见 [`docs/版权与许可.md`](docs/版权与许可.md)。
 
