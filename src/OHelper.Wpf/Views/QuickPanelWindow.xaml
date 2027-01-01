@@ -12,10 +12,10 @@
         WindowStartupLocation="CenterScreen">
 
     <!--
-        悬浮快捷面板 —— 按使用频率重排（Miuix 风格）：
+        悬浮快捷面板 —— 按使用频率重排（Miuix 风格，圆形按钮）：
           ① 顶部一行：设备图标 + 名字 + 状态 + 右上角设置
           ② 状态卡：连接 / 投屏 / 通知 / 剪贴板 四个状态灯
-          ③ 三列高频宫格：文件 / 投屏 / 耳机；通知 / 剪贴板 / 字幕
+          ③ 三列高频宫格：文件 / 通知 / 剪贴板；投屏 / 耳机 / 字幕
           ④ 通知历史（按需展开）→ 应用投屏大卡（次要入口）
         与 WinUI 版唯一的差别：原本第三格「多屏控制」换成「耳机」，
         点进去是本程序内置的耳机面板（TwsController 的设备层 + 控制项）。
@@ -199,6 +199,7 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
+                    <!-- 第一行：日常最高频的文件 / 通知 / 剪贴板 -->
                     <Button Grid.Row="0" Grid.Column="0" Style="{StaticResource QuickTile}"
                             AutomationProperties.Name="文件互传" Click="OnFilesClicked">
                         <StackPanel>
@@ -213,6 +214,34 @@
                     </Button>
 
                     <Button Grid.Row="0" Grid.Column="1" Style="{StaticResource QuickTile}"
+                            AutomationProperties.Name="通知" Click="OnNotificationsClicked">
+                        <StackPanel>
+                            <Border Style="{StaticResource TileCircle}">
+                                <TextBlock Text="&#xE8BD;" FontFamily="{StaticResource IconFontFamily}"
+                                           FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </Border>
+                            <TextBlock Text="通知" FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Grid.Row="0" Grid.Column="2" Style="{StaticResource QuickTile}"
+                            AutomationProperties.Name="剪贴板" ToolTip="点击切换剪贴板同步"
+                            Click="OnClipboardClicked">
+                        <StackPanel>
+                            <Border x:Name="ClipTileCircle" Style="{StaticResource TileCircle}">
+                                <TextBlock x:Name="ClipTileIcon" Text="&#xE77F;" FontFamily="{StaticResource IconFontFamily}"
+                                           FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </Border>
+                            <TextBlock x:Name="ClipTileText" Text="剪贴板" FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                        </StackPanel>
+                    </Button>
+
+                    <!-- 第二行：按需使用的投屏 / 耳机 / 字幕 -->
+                    <Button Grid.Row="1" Grid.Column="0" Style="{StaticResource QuickTile}"
                             AutomationProperties.Name="投屏" ToolTip="点一下直接整屏投屏"
                             Click="OnDirectCastClicked">
                         <StackPanel>
@@ -227,7 +256,7 @@
                     </Button>
 
                     <!-- 原来这里是「多屏控制」，现在换成耳机 -->
-                    <Button Grid.Row="0" Grid.Column="2" Style="{StaticResource QuickTile}"
+                    <Button Grid.Row="1" Grid.Column="1" Style="{StaticResource QuickTile}"
                             AutomationProperties.Name="耳机" ToolTip="耳机电量、降噪、音效"
                             Click="OnEarbudsClicked">
                         <StackPanel>
@@ -255,19 +284,6 @@
                         </StackPanel>
                     </Button>
 
-                    <Button Grid.Row="1" Grid.Column="1" Style="{StaticResource QuickTile}"
-                            AutomationProperties.Name="剪贴板" Click="OnClipboardClicked">
-                        <StackPanel>
-                            <Border Style="{StaticResource TileCircle}">
-                                <TextBlock Text="&#xE77F;" FontFamily="{StaticResource IconFontFamily}"
-                                           FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" />
-                            </Border>
-                            <TextBlock x:Name="ClipTileText" Text="剪贴板" FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" />
-                        </StackPanel>
-                    </Button>
-
                     <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource QuickTile}"
                             AutomationProperties.Name="字幕转录"
                             ToolTip="叫起 Windows 11 实时字幕（Win+Ctrl+L）"
@@ -288,19 +304,6 @@
                                 </Viewbox>
                             </Border>
                             <TextBlock Text="字幕" FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" />
-                        </StackPanel>
-                    </Button>
-
-                    <Button Grid.Row="1" Grid.Column="0" Style="{StaticResource QuickTile}"
-                            AutomationProperties.Name="通知" Click="OnNotificationsClicked">
-                        <StackPanel>
-                            <Border Style="{StaticResource TileCircle}">
-                                <TextBlock Text="&#xE8BD;" FontFamily="{StaticResource IconFontFamily}"
-                                           FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" />
-                            </Border>
-                            <TextBlock Text="通知" FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"
                                        Foreground="{DynamicResource TextSecondaryBrush}" />
                         </StackPanel>
                     </Button>
