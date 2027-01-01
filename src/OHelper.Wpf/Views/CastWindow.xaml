@@ -23,6 +23,9 @@
         -->
         <Image x:Name="FrameImage" Stretch="Uniform"
                RenderOptions.BitmapScalingMode="LowQuality" />
+        <!-- D3D11VA 硬解 + D3DImage 路径：显存共享表面直接交给 WPF 合成；软解回退时隐藏。 -->
+        <Image x:Name="HwImage" Stretch="Uniform" Visibility="Collapsed"
+               RenderOptions.BitmapScalingMode="LowQuality" />
         <TextBlock x:Name="HintText" Text="正在等待手机画面…" Foreground="{DynamicResource StageTextSoftBrush}"
                    HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource Body}" />
     </Grid>
