@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using OHelper.Core.Infrastructure;
 using OHelper.Wpf.Shell;
 using OHelper.Wpf.ViewModels;
@@ -31,6 +32,34 @@ public partial class SettingsView : UserControl
 
     private void OnSelectNoLogs(object sender, System.Windows.RoutedEventArgs e) =>
         _viewModel.SelectAllLogCategories(false);
+
+    /// <summary>
+    /// 设置页里每个展开区都有自己的 ScrollViewer：滚轮先在展开区内滚动，
+    /// 到顶/到底（或内容不足一屏）后转发给外层 PageScroll，避免展开后整页滑不动。
+    /// 预览阶段统一处理，也避免鼠标停在子控件上时滚轮被控件吃掉。
+    /// </summary>
+    private void OnExpandedContentPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Handled || sender is not ScrollViewer inner)
+        {
+            return;
+        }
+
+        var delta = e.Delta * 0.4;
+        if (inner.ScrollableHeight > 0)
+        {
+            var next = Math.Clamp(inner.VerticalOffset - delta, 0, inner.ScrollableHeight);
+            if (Math.Abs(next - inner.VerticalOffset) > 0.5)
+            {
+                inner.ScrollToVerticalOffset(next);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        PageScroll.ScrollToVerticalOffset(PageScroll.VerticalOffset - delta);
+        e.Handled = true;
+    }
 
     /// <summary>左侧快捷目录：按章节标题直接滚到对应设置卡片。</summary>
     private void OnJumpToSection(object sender, RoutedEventArgs e)

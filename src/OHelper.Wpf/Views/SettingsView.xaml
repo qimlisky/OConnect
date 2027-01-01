@@ -334,24 +334,28 @@
                             <Expander.Header>
                                 <TextBlock Text="高级：局域网服务端口" Style="{StaticResource SettingLabel}" />
                             </Expander.Header>
-                            <StackPanel Margin="0,8,0,0">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="端口" Style="{StaticResource SettingLabel}" />
-                                    <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Width="150"
-                                             HorizontalAlignment="Left" IsEnabled="False"
-                                             Text="{Binding LanPort, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                                    <Button Grid.Column="2" Content="重启局域网服务"
-                                            Style="{StaticResource GhostButton}" IsEnabled="False"
-                                            Command="{Binding RestartLanCommand}" />
-                                </Grid>
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                           Text="0 = 由系统分配。改端口后必须重启服务才生效；其它设备要按新端口访问。" />
-                            </StackPanel>
+                            <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0"
+                                          PreviewMouseWheel="OnExpandedContentPreviewMouseWheel">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="96" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="端口" Style="{StaticResource SettingLabel}" />
+                                        <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Width="150"
+                                                 HorizontalAlignment="Left" IsEnabled="False"
+                                                 Text="{Binding LanPort, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                                        <Button Grid.Column="2" Content="重启局域网服务"
+                                                Style="{StaticResource GhostButton}" IsEnabled="False"
+                                                Command="{Binding RestartLanCommand}" />
+                                    </Grid>
+                                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                               Text="0 = 由系统分配。改端口后必须重启服务才生效；其它设备要按新端口访问。" />
+                                </StackPanel>
+                            </ScrollViewer>
                         </Expander>
                     </StackPanel>
                 </Border>
@@ -395,7 +399,7 @@
                         <Border Style="{StaticResource CardDivider}" />
                         <TextBlock Text="日志" FontWeight="SemiBold" Margin="0,0,0,6" />
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                   Text="默认只记警告和错误：信息、调试都不落盘、也不进内存列表。「程序健康 / 崩溃」记录不受级别限制，始终保留。" />
+                                   Text="默认只记警告和错误；下方勾选的模块会额外记录 Info 日志（落盘并进入日志列表，不受上面的级别限制）。调试日志仍需把级别调到「全部（含调试）」。「程序健康 / 崩溃」记录始终保留。" />
                         <TextBlock Text="{Binding LogCategorySummary}" Style="{StaticResource Caption}"
                                    TextWrapping="Wrap" Margin="0,4,0,0" />
 
@@ -417,19 +421,20 @@
 
                         <Expander HorizontalAlignment="Stretch" IsExpanded="False" Margin="0,10,0,0">
                             <Expander.Header>
-                                <TextBlock Text="按类别选择要落盘的日志" Style="{StaticResource SettingLabel}" />
+                                <TextBlock Text="按类别额外记录 Info 日志" Style="{StaticResource SettingLabel}" />
                             </Expander.Header>
-                            <StackPanel Margin="0,8,0,0">
-                                <StackPanel Orientation="Horizontal">
-                                    <Button Content="全选" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
-                                            Click="OnSelectAllLogs" />
-                                    <Button Content="全不选" Style="{StaticResource GhostButton}"
-                                            Click="OnSelectNoLogs" />
-                                </StackPanel>
+                            <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0"
+                                          PreviewMouseWheel="OnExpandedContentPreviewMouseWheel">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="全选" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+                                                Click="OnSelectAllLogs" />
+                                        <Button Content="全不选" Style="{StaticResource GhostButton}"
+                                                Click="OnSelectNoLogs" />
+                                    </StackPanel>
 
-                                <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto"
-                                              HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0">
-                                    <ItemsControl ItemsSource="{Binding LogCategories}">
+                                    <ItemsControl ItemsSource="{Binding LogCategories}" Margin="0,8,0,0">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <CheckBox Content="{Binding Description}" Style="{StaticResource Toggle}"
@@ -438,8 +443,8 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
-                                </ScrollViewer>
-                            </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
                         </Expander>
                     </StackPanel>
                 </Border>
@@ -454,9 +459,12 @@
                         </StackPanel>
                     </Expander.Header>
 
-                    <StackPanel Margin="0,10,0,0">
-                        <TextBlock Text="{Binding DiagnosticText}" Style="{StaticResource Caption}"
-                                   TextWrapping="Wrap" />
+                    <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" Margin="0,10,0,0"
+                                  PreviewMouseWheel="OnExpandedContentPreviewMouseWheel">
+                        <StackPanel>
+                            <TextBlock Text="{Binding DiagnosticText}" Style="{StaticResource Caption}"
+                                       TextWrapping="Wrap" />
                         <TextBlock Text="{Binding DiagnosticPorts}" Style="{StaticResource Caption}"
                                    TextWrapping="Wrap" Margin="0,4,0,0" />
 
@@ -512,7 +520,8 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                    </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
                 </Expander>
 
                 <!-- 关于 -->

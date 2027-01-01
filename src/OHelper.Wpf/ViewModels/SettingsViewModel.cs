@@ -765,8 +765,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             };
 
             return picked.Count == 0
-                ? $"当前级别：{level}；模块 Info 一个都没勾，勾选后该模块的 Info 才会落盘（级别要放到「全部」）。"
-                : $"当前级别：{level}；已勾 {picked.Count} 个模块（{string.Join("、", picked)}）可记 Info。";
+                ? $"当前级别：{level}；未勾选额外记录 Info 的模块，只按全局级别记录。"
+                : $"当前级别：{level}；已勾 {picked.Count} 个模块额外记录 Info（{string.Join("、", picked)}），不受全局级别限制。";
         }
     }
 

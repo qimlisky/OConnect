@@ -17,7 +17,8 @@ namespace OHelper.Wpf.Hosting;
 /// <c>data/config/log-level.txt</c>，一行纯文本，损坏/缺失都按 Error 处理。</para>
 ///
 /// <para>不受这个级别影响的只有 <c>Health</c> / <c>Crash</c> 两类（程序卡死/崩溃的证据，
-/// 见 Core <c>LogService.Write</c> 的 <c>alwaysKeep</c>），以及 Core 那几路显式转储。</para>
+/// 见 Core <c>LogService.Write</c> 的 <c>alwaysKeep</c>），以及设置页里按类别勾选额外
+/// 记录 Info 的模块。</para>
 /// </summary>
 internal static class LogLevelStore
 {
