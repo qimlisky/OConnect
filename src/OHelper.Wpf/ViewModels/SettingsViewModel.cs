@@ -31,7 +31,6 @@ namespace OHelper.Wpf.ViewModels;
 public sealed class SettingsViewModel : INotifyPropertyChanged
 {
     private readonly AppHost _host;
-    private readonly VolumeController _volumeController;
     private readonly TrustedDeviceStore _trusted;
     private readonly UpdateService _updates;
 
@@ -45,8 +44,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     /// <summary>调通知透明度时的去抖：停手 260ms 再在通知位置弹一条预览，拖动时不刷屏。</summary>
     private readonly DispatcherTimer _noticeStylePreview = new() { Interval = TimeSpan.FromMilliseconds(260) };
 
-    private double _volumeLevel;
-    private bool _muted;
     private string _diagnosticText = string.Empty;
     private string _diagnosticPorts = string.Empty;
     private string _portStatus = "还没检测。点「重新检测」看 10152 / 46999 / 7236 现在被谁占着。";
@@ -55,15 +52,15 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public SettingsViewModel(AppHost host)
     {
         _host = host;
-        _volumeController = new VolumeController(host.Log);
         _trusted = new TrustedDeviceStore(host.Log);
-        _updates = new UpdateService(host.Log);
+        _updates = new UpdateService(host.Log) { MirrorUrl = host.Settings.Current.UpdateMirrorUrl };
 
         LogCategories = new ObservableCollection<LogCategoryOption>(
         [
             new("ONet", "ONet（官方局域网通道，日志很大）", this),
             new("Lan", "Lan（本机 HTTP 服务）", this),
             new("Discovery", "Discovery（mDNS / SSDP / 广播）", this),
+            new("ODMF", "ODMF（投屏协商与信令明细）", this),
             new("Cast", "Cast（投屏握手与画面）", this),
             new("Scrcpy", "Scrcpy（命令行启动与输出）", this),
             new("Files", "Files（文件浏览与传输）", this),
@@ -84,7 +81,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             AccentOptions.Add(_selectedAccent);
         }
 
-        LoadVolume();
         RefreshDiagnostics();
         RefreshPorts();
         RefreshTrusted();
@@ -120,14 +116,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         OpenDownloadFolderCommand = new RelayCommand(() => OpenFolder(S.DownloadFolder));
         OpenConfigFolderCommand = new RelayCommand(() => OpenFolder(CoreAppPaths.ConfigDirectory));
         OpenLogFolderCommand = new RelayCommand(() => OpenFolder(CoreAppPaths.LogDirectory));
-        IncreaseTransfersCommand = new RelayCommand(() => MaxConcurrentTransfers++);
-        DecreaseTransfersCommand = new RelayCommand(() => MaxConcurrentTransfers--);
-        ToggleMuteCommand = new RelayCommand(() =>
-        {
-            _muted = !_muted;
-            _volumeController.SetMute(_muted);
-            OnPropertyChanged(nameof(MuteButtonText));
-        });
         RestartLanCommand = new RelayCommand(async () =>
         {
             try
@@ -451,10 +439,28 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         set => Save(s => s.DownloadFolder = NormalizeFolder(value, s.DownloadFolder));
     }
 
-    public int MaxConcurrentTransfers
+    public bool EnableSendToMenu
     {
-        get => S.MaxConcurrentTransfers;
-        set => Save(s => s.MaxConcurrentTransfers = Math.Clamp(value, 1, 8));
+        get => S.EnableSendToMenu;
+        set
+        {
+            if (S.EnableSendToMenu == value)
+            {
+                return;
+            }
+
+            try
+            {
+                SendToMenuService.Sync(value, Environment.ProcessPath, _host.Log);
+                Save(s => s.EnableSendToMenu = value);
+            }
+            catch (Exception ex)
+            {
+                _host.Log.Exception("Settings", ex, "更新右键发送到菜单失败");
+            }
+
+            OnPropertyChanged(nameof(EnableSendToMenu));
+        }
     }
 
     /// <summary>
@@ -524,45 +530,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             OnPropertyChanged();
         }
     }
-
-    // ── 声音 ─────────────────────────────────────────────────────────────
-
-    private void LoadVolume()
-    {
-        try
-        {
-            _volumeLevel = _volumeController.GetVolume();
-            _muted = _volumeController.GetMute();
-        }
-        catch (Exception ex)
-        {
-            _host.Log.Warn("Settings", $"读取系统音量失败：{ex.Message}");
-        }
-
-        OnPropertyChanged(nameof(Volume));
-        OnPropertyChanged(nameof(MuteButtonText));
-        OnPropertyChanged(nameof(VolumeHint));
-    }
-
-    public double Volume
-    {
-        get => _volumeLevel;
-        set
-        {
-            var level = Math.Round(Math.Clamp(value, 0, 100));
-            if (Math.Abs(_volumeLevel - level) < 0.01) return;
-
-            _volumeLevel = level;
-            _volumeController.SetVolume((int)level);
-            OnPropertyChanged();
-        }
-    }
-
-    public string MuteButtonText => _muted ? "取消静音" : "静音";
-
-    public string VolumeHint => _volumeController.IsAvailable
-        ? "改的是本机系统音量（和 Windows 音量条是同一个），投屏的声音也走它。"
-        : "本机音量接口不可用（没有音频输出设备时会出现），这一栏改不动。";
 
     // ── 安全与信任 ───────────────────────────────────────────────────────
 
@@ -799,8 +766,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             };
 
             return picked.Count == 0
-                ? $"当前级别：{level}；模块 Info 一个都没勾，勾选后该模块的 Info 才会落盘（级别要放到「全部」）。"
-                : $"当前级别：{level}；已勾 {picked.Count} 个模块（{string.Join("、", picked)}）可记 Info。";
+                ? $"当前级别：{level}；未勾选额外记录 Info 的模块，只按全局级别记录。"
+                : $"当前级别：{level}；已勾 {picked.Count} 个模块额外记录 Info（{string.Join("、", picked)}），不受全局级别限制。";
         }
     }
 
@@ -1009,6 +976,32 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     // ── 关于 / 更新 ───────────────────────────────────────────────────────
 
+    /// <summary>
+    /// 更新镜像 / 加速站前缀：空 = 直连 GitHub；填写后检查 update.json 与下载更新包都会走镜像。
+    /// 修改后清掉已检查出的更新，避免下载仍使用旧地址。
+    /// </summary>
+    public string UpdateMirrorUrl
+    {
+        get => S.UpdateMirrorUrl;
+        set
+        {
+            var normalized = (value ?? string.Empty).Trim();
+            if (string.Equals(S.UpdateMirrorUrl, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Save(s => s.UpdateMirrorUrl = normalized);
+            _updates.MirrorUrl = normalized;
+            if (_pendingUpdate is not null)
+            {
+                _pendingUpdate = null;
+                UpdateStatusText = "镜像站设置已更改，请重新检查更新。";
+                RefreshUpdateState();
+            }
+        }
+    }
+
     public string UpdateStatusText
     {
         get => _updateStatusText;
@@ -1039,9 +1032,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public RelayCommand OpenDownloadFolderCommand { get; }
     public RelayCommand OpenConfigFolderCommand { get; }
     public RelayCommand OpenLogFolderCommand { get; }
-    public RelayCommand IncreaseTransfersCommand { get; }
-    public RelayCommand DecreaseTransfersCommand { get; }
-    public RelayCommand ToggleMuteCommand { get; }
     public RelayCommand RestartLanCommand { get; }
     public RelayCommand RefreshDiagnosticsCommand { get; }
     public RelayCommand RefreshPortsCommand { get; }
@@ -1062,6 +1052,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             return;
         }
 
+        _updates.MirrorUrl = S.UpdateMirrorUrl;
         _updateBusy = true;
         _pendingUpdate = null;
         UpdateStatusText = "正在检查更新...";

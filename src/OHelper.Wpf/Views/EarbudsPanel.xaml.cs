@@ -660,8 +660,7 @@ public partial class EarbudsPanel : UserControl
         var state = Hub.State;
         if (info is null)
         {
-            MessageBox.Show("当前没有连接耳机。", "音频链路信息",
-                MessageBoxButton.OK, MessageBoxImage.Information);
+            ConfirmWindow.Info("音频链路信息", "当前没有连接耳机。", owner: Window.GetWindow(this));
             return;
         }
 
@@ -677,8 +676,7 @@ public partial class EarbudsPanel : UserControl
             $"能力：{(features is null || features.Supported.Count == 0 ? "—" : string.Join("、", features.Supported))}"
         };
 
-        MessageBox.Show(string.Join(Environment.NewLine, lines), "音频链路信息",
-            MessageBoxButton.OK, MessageBoxImage.Information);
+        ConfirmWindow.Info("音频链路信息", string.Join(Environment.NewLine, lines), owner: Window.GetWindow(this));
     }
 
     private void OnPickDevice(object sender, RoutedEventArgs e)

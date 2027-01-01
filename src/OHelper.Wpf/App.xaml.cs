@@ -5,6 +5,7 @@ using OHelper.Core.Infrastructure;
 using OHelper.Wpf.Hosting;
 using OHelper.Wpf.Shell;
 using OHelper.Wpf.Themes;
+using OHelper.Wpf.Views;
 
 namespace OHelper.Wpf;
 
@@ -62,7 +63,7 @@ public partial class App : Application
                 host.Log.Info("App", "已默认关闭局域网 HTTP 访问（47600 不再监听，可在设置里重新打开）");
             }
 
-            File.WriteAllText(marker, DateTimeOffset.Now.ToString("O"));
+            AtomicFile.WriteAllText(marker, DateTimeOffset.Now.ToString("O"));
         }
         catch (Exception ex)
         {
@@ -93,7 +94,7 @@ public partial class App : Application
                 host.Log.Info("App", "已把「启动时后台运行」设为默认（只挂托盘，不弹主窗口）");
             }
 
-            File.WriteAllText(marker, DateTimeOffset.Now.ToString("O"));
+            AtomicFile.WriteAllText(marker, DateTimeOffset.Now.ToString("O"));
         }
         catch (Exception ex)
         {
@@ -143,11 +144,48 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        // --send <文件或目录>...：命令行快速发送（单实例转发 + 启动后自动入队上传）
+        var hasQuickSendFlag = QuickSendArgs.HasFlag(e.Args);
+        var quickSendPaths = QuickSendArgs.Parse(e.Args, out var invalidQuickSendPaths);
+
+        if (hasQuickSendFlag && quickSendPaths.Count == 0)
+        {
+            var message = invalidQuickSendPaths.Count > 0
+                ? "以下 --send 路径不存在或不可读取：" + string.Join("；", invalidQuickSendPaths)
+                : "没有收到有效文件路径。用法：OHelper.exe --send <文件或目录>...";
+            QuickSendError.Report(message, showMessageBox: true);
+            Shutdown(2);
+            return;
+        }
+
+        if (hasQuickSendFlag && invalidQuickSendPaths.Count > 0)
+        {
+            // 有一部分有效路径时继续发送，只在命令行提示被跳过的路径
+            QuickSendError.TryWriteToConsole(
+                "已跳过不存在或不可读取的路径：" + string.Join("；", invalidQuickSendPaths));
+        }
+
         _singleInstance = new SingleInstanceService();
         if (!_singleInstance.IsFirst)
         {
-            // 已有实例在跑：敲一下管道让它显示主窗口，然后自己退出。
-            SingleInstanceService.NotifyFirst();
+            if (quickSendPaths.Count > 0)
+            {
+                // 已有实例在跑：把待发文件交给它入队上传，不唤出主窗口。
+                if (!SingleInstanceService.NotifyFirstSend(quickSendPaths))
+                {
+                    QuickSendError.Report("OHelper 已经在运行，但快速发送请求没有送达，请稍后再试。", showMessageBox: true);
+                    _singleInstance.Dispose();
+                    _singleInstance = null;
+                    Shutdown(1);
+                    return;
+                }
+            }
+            else
+            {
+                // 已有实例在跑：敲一下管道让它显示主窗口，然后自己退出。
+                SingleInstanceService.NotifyFirst();
+            }
+
             _singleInstance.Dispose();
             _singleInstance = null;
             Shutdown();
@@ -172,12 +210,11 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            MessageBox.Show(
+            ConfirmWindow.Info(
+                "OHelper",
                 "启动失败：" + ex.Message
                 + "\n\n可以先把 data\\config\\settings.json 改名后重启，排除配置损坏。",
-                "OHelper",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+                glyph: "\uE783");
             Shutdown();
             return;
         }
@@ -206,11 +243,13 @@ public partial class App : Application
             _host.Log.Info("App", "后台启动：主窗口不显示，只挂托盘");
         }
 
-        _singleInstance.StartListening(() => Dispatcher.BeginInvoke(() =>
-        {
-            shell.ShowMain();
-            shell.Activate();
-        }));
+        _singleInstance.StartListening(
+            onActivate: () => Dispatcher.BeginInvoke(() =>
+            {
+                shell.ShowMain();
+                shell.Activate();
+            }),
+            onSend: paths => Dispatcher.BeginInvoke(() => StartQuickSend(paths)));
 
         // 托盘：和原版一样挂两枚（uid=1 主程序 AppIcon，uid=2 快捷面板 PanelTray）。
         // 主托盘只负责主窗口/菜单；面板托盘左键开关面板，投屏中换蓝色图标。
@@ -240,17 +279,23 @@ public partial class App : Application
         catch (Exception ex)
         {
             _host.Log.Exception("App", ex, "启动服务失败");
-            MessageBox.Show(
+            ConfirmWindow.Info(
+                "OHelper",
                 "连接服务没能启动：" + ex.Message
                 + "\n\n程序可以继续用，但手机可能连不上。看日志 [App] / [LanLink] 的报错。",
-                "OHelper",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+                glyph: "\uE7BA");
         }
 
         // 右下角拖放热点（移植 WinUI 的 DragHotspotWatcher + 投放窗）：
         // 从桌面/资源管理器按住左键拖到右下角，冒一张「松手就发到手机」的卡。
         StartDropHotspot();
+
+        // --send 启动参数：等服务起来后自动等手机连上并入队上传。
+        if (quickSendPaths.Count > 0)
+        {
+            _host.Log.Info("QuickSend", $"启动参数快速发送：{quickSendPaths.Count} 个文件");
+            StartQuickSend(quickSendPaths);
+        }
     }
 
     /// <summary>
@@ -374,6 +419,108 @@ public partial class App : Application
         }
 
         _dropWindow?.TrackTasks(tasks.Select(t => t.Id).ToArray());
+    }
+
+    /// <summary>
+    /// 快速发送：等一台已连接的手机出现（最多 30 秒），然后把文件放进上传队列。
+    /// 来源可以是 <c>--send</c> 启动参数，也可以是已有实例经单实例管道转来的发送请求。
+    /// </summary>
+    private void StartQuickSend(IReadOnlyList<string> paths)
+    {
+        if (_host is null || paths.Count == 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            var device = await WaitForConnectedPhoneAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            try
+            {
+                if (device is null)
+                {
+                    Dispatcher.Invoke(() =>
+                    {
+                        const string message = "30 秒内没有已连接的手机，快速发送已取消";
+                        _host?.Log.Warn("QuickSend", $"等待已连接手机超时，未发送 {paths.Count} 个文件");
+                        QuickSendError.TryWriteToConsole(message);
+                        _tray?.ShowBalloon("OHelper", message, 5000);
+                    });
+                    return;
+                }
+
+                Dispatcher.Invoke(() =>
+                {
+                    _host?.Log.Info("QuickSend", $"手机已连接，开始发送 {paths.Count} 个文件");
+
+                    // 先把右下角投放窗摆出来，TrackTasks 的进度和取消按钮才看得见
+                    try
+                    {
+                        EnsureSendDropWindow().Present("发送到手机 Download/Share");
+                    }
+                    catch (Exception ex)
+                    {
+                        _host?.Log.Exception("QuickSend", ex, "显示发送进度窗失败");
+                    }
+
+                    OnSendFilesDropped(paths);
+                });
+            }
+            catch (Exception ex)
+            {
+                // 应用退出、Dispatcher 关闭时不把异常抛到线程池
+                _host?.Log.Debug("QuickSend", "快速发送界面调度失败：" + ex.Message);
+            }
+        });
+    }
+
+    /// <summary>轮询等待一台「已连接」的手机；DataBus 会话对应的那台优先。</summary>
+    private async Task<OHelper.Core.Models.DeviceInfo?> WaitForConnectedPhoneAsync(TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                var device = Dispatcher.Invoke(
+                    new Func<OHelper.Core.Models.DeviceInfo?>(ResolveConnectedPhone));
+                if (device is not null)
+                {
+                    return device;
+                }
+            }
+            catch
+            {
+                // 应用关闭/Dispatcher 停止时不再等待
+                return null;
+            }
+
+            await Task.Delay(500).ConfigureAwait(false);
+        }
+
+        return null;
+    }
+
+    private OHelper.Core.Models.DeviceInfo? ResolveConnectedPhone()
+    {
+        if (_host is null)
+        {
+            return null;
+        }
+
+        var peerIp = _host.DataBus.PeerIp;
+        var all = _host.Devices.All;
+
+        if (!string.IsNullOrEmpty(peerIp))
+        {
+            var byIp = all.FirstOrDefault(d => d.IsPhone && d.IsConnected && d.Address == peerIp);
+            if (byIp is not null)
+            {
+                return byIp;
+            }
+        }
+
+        return all.FirstOrDefault(d => d.IsPhone && d.IsConnected);
     }
 
     protected override void OnExit(ExitEventArgs e)

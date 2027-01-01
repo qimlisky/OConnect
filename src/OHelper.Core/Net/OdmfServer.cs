@@ -473,9 +473,12 @@ public sealed class OdmfServer : IDisposable
 
     /// <summary>
     /// 已配对连接**全部断开**之后的宽限期：给手机自己重连的机会（比如它换个 source 再试），
-    /// 过了就认定本轮结束。比总预算短得多 —— 已经没有连接了，再等也只是让用户干等。
+    /// 过了就认定本轮结束。比总预算短得多，但不能再短到 6s：2027-01-02 真机日志里手机在
+    /// 旧连接断开约 9s 后才重新拨 7236，PC 正好在 6s 后发出 <c>screen_cast_disconnect</c>，
+    /// 把重连中的新投屏又踢掉了。默认放宽到 15s，可用 <c>OHELPER_CAST_GONE_GRACE_SEC</c> 调整。
     /// </summary>
-    private static readonly TimeSpan GoneGrace = TimeSpan.FromSeconds(6);
+    private readonly TimeSpan _goneGrace = TimeSpan.FromSeconds(
+        ReadIntEnv("OHELPER_CAST_GONE_GRACE_SEC", 15, 1, 120));
 
     /// <summary>本轮投屏的起始时刻（<c>DateTime.MinValue</c> = 当前没有进行中的投屏）。</summary>
     private DateTime _castStartUtc = DateTime.MinValue;
@@ -977,9 +980,9 @@ public sealed class OdmfServer : IDisposable
 
         _log.Info("ODMF", $"ODMF 信令服务已监听 0.0.0.0:{_port}（auth_info 每轮 rsp_odmf_key 独立签发：id/公钥/密钥均不落日志；"
                           + $"bus={_transportBusIdBase}（每条连接连号 +1））");
-        _log.Info("ODMF", $"投屏失败预算 {_castBudget.TotalSeconds:0}s"
+        _log.Info("ODMF", $"投屏失败预算 {_castBudget.TotalSeconds:0}s、全断宽限 {_goneGrace.TotalSeconds:0}s"
                           + "（超时仍没换来 answer 就宣告失败并通知手机退出投屏；"
-                          + "可用 OHELPER_CAST_BUDGET_SEC 调整）");
+                          + "可用 OHELPER_CAST_BUDGET_SEC / OHELPER_CAST_GONE_GRACE_SEC 调整）");
 
         _ = Task.Run(() => AcceptLoopAsync(listener, _cts.Token));
         _ = Task.Run(() => CastWatchdogAsync(_cts.Token));
@@ -1193,6 +1196,27 @@ public sealed class OdmfServer : IDisposable
         /// <summary>这条连接是否已经发出过 SDP offer（一生一次；重复触发靠它去重）。</summary>
         public bool OfferSent { get; set; }
 
+        /// <summary>开始生成 SDP offer 的时刻，失败时可以算出 offer 生成/发送耗时。</summary>
+        public DateTime OfferStartedUtc { get; set; }
+
+        /// <summary>offer 成功写进 7236 的时刻；失败时用于区分“发出去多久手机才关”。</summary>
+        public DateTime OfferSentUtc { get; set; }
+
+        /// <summary>收到手机 answer 的时刻。</summary>
+        public DateTime AnswerReceivedUtc { get; set; }
+
+        /// <summary>offer 信封字节数，失败摘要用。</summary>
+        public int OfferBytes { get; set; }
+
+        /// <summary>offer 的媒体行摘要（m-line / 方向），失败摘要不用翻完整 SDP。</summary>
+        public string OfferSummary { get; set; } = string.Empty;
+
+        /// <summary>这条连接在 PairSuccess 后发过几条 SET_PARAMETER。</summary>
+        public int SetParametersSent { get; set; }
+
+        /// <summary>这条连接已经发出去多少条本地 ICE 候选。</summary>
+        public int LocalCandidatesSent { get; set; }
+
         /// <summary>
         /// 手机在 <c>interaction</c> 里自报的采集面宽高与帧率（7236 上那条带这三个字段，
         /// DC 上 `i2/h.n()` 发的那条只有 COMMAND）。0 = 手机没报，回落到配置值。
@@ -1340,8 +1364,18 @@ public sealed class OdmfServer : IDisposable
                 {
                     // 走到这里 = 这条连接走到了 PairSuccess、SET、offer，却没换来 answer 就被关掉。
                     // 这是本轮的核心失败现场，必须单独成句：**不要和「正常关闭」混在一起**。
+                    // 同时把 offer 后存活时长、SDP 摘要、候选数一起塞进这条 Warn ——
+                    // 默认日志级别是 Warn，只有把这些留在这里，下次失败才不用重开 Info 等复现。
+                    var offerAge = session.OfferSentUtc == default
+                        ? "offer 尚未完成发送"
+                        : $"offer 后 {(int)(DateTime.UtcNow - session.OfferSentUtc).TotalMilliseconds}ms 关闭";
+                    var pairAge = session.PairedUtc == default
+                        ? "?"
+                        : $"{(int)(DateTime.UtcNow - session.PairedUtc).TotalMilliseconds}ms";
                     _log.Warn("ODMF", $"[X] 媒体面协商未成（{peer}）：offer 已发出但没有 answer，连接就被手机关了"
-                                      + $"（共收 {totalRead}B，paired={session.Paired}）。=> 三大嫌疑按序排查："
+                                      + $"（共收 {totalRead}B，paired={session.Paired}，配对后 {pairAge}，SET×{session.SetParametersSent}，"
+                                      + $"本地候选 {session.LocalCandidatesSent}，{offerAge}，offer {session.OfferBytes}B："
+                                      + $"{(session.OfferSummary.Length > 0 ? session.OfferSummary : "无摘要")}）。=> 三大嫌疑按序排查："
                                       + "① offer 信封 / 内层字段（必须是 {\"cmd\":\"send\",\"msg\":\"{\\\"type\\\":\\\"offer\\\","
                                       + "\\\"sdp\\\":…}\"}，见 BuildSignalJson）；"
                                       + "② SDP 内容缺手机必需的字段（尤其 m=application，手机的业务信令全走它）；"
@@ -2256,6 +2290,7 @@ public sealed class OdmfServer : IDisposable
             }
 
             session.OfferSent = true;
+            session.OfferStartedUtc = DateTime.UtcNow;
             stream = session.Stream;
             attempt = ++_castAttempts;
 
@@ -2351,6 +2386,7 @@ public sealed class OdmfServer : IDisposable
                 }
 
                 await SendIceCandidateAsync(s, session, candidate, mid, index, ct).ConfigureAwait(false);
+                session.LocalCandidatesSent++;
             }
             catch (Exception ex)
             {
@@ -2390,6 +2426,8 @@ public sealed class OdmfServer : IDisposable
         // 官方 `SendDescription` 走的是 SignalingUtils 的信封：{"cmd":"send","msg":"<内层 JSON>"}。
         // JSON 用紧凑形式：SDP 本身有 6KB+，pretty 化只会浪费帧长（2B 长度前缀最多 65535）。
         var offerJson = BuildSignalJson("offer", "\"sdp\" : " + JsonEscape(sdp));
+        session.OfferBytes = Encoding.UTF8.GetByteCount(offerJson);
+        session.OfferSummary = DescribeSdpSummary(sdp);
         var liveStream = session.Stream;
         if (liveStream is null)
         {
@@ -2398,6 +2436,7 @@ public sealed class OdmfServer : IDisposable
         }
 
         await SendSignalAsync(liveStream, session, offerJson, ct).ConfigureAwait(false);
+        session.OfferSentUtc = DateTime.UtcNow;
         _log.Info("ODMF", $"[OUT] 已发 SDP offer（信封 {offerJson.Length}B / SDP {sdp.Length}B，{session.Peer}"
                           + (_plainProbe ? "，明文探针" : string.Empty) + "）—— 等手机的 answer / ICE 候选");
 
@@ -2504,6 +2543,9 @@ public sealed class OdmfServer : IDisposable
                 return false;
             }
 
+            // 先递增轮次号，让上一轮可能还挂在 await 里的 FinishCastAsync 立刻失效，
+            // 避免它稍后醒来把新一轮的 _castStartUtc / 已连接事件清掉。
+            var newRoundId = Interlocked.Increment(ref _castRoundId);
             _castStartUtc = DateTime.UtcNow;
             Interlocked.Exchange(ref _castRoundStartedTicksUtc, _castStartUtc.Ticks);
             _castLostUtc = DateTime.MinValue;
@@ -2518,9 +2560,7 @@ public sealed class OdmfServer : IDisposable
             // 轮次号：UI 用它判断「这些帧是不是我刚关掉的那一轮的」。
             // 用户关窗后同一轮的帧会继续来（手机的编码器不会因为我们关窗就停），
             // 没有这个号就只能靠「无帧 3s」之类的猜测，结果就是关掉的窗口 46ms 后又自己弹出来。
-            Interlocked.Increment(ref _castRoundId);
-
-            _log.Info("ODMF", $"新一轮投屏开始：协商状态已清零（answer/计数/媒体出口），轮次 #{_castRoundId}");
+            _log.Info("ODMF", $"新一轮投屏开始：协商状态已清零（answer/计数/媒体出口），轮次 #{newRoundId}");
             return true;
         }
     }
@@ -2534,6 +2574,45 @@ public sealed class OdmfServer : IDisposable
     /// 后者才是解码/播放的问题（2026-11-06 15:3x 就栽在这个歧义上）。</para>
     /// </summary>
     private static string DescribeAudioDirection(string sdp) => DescribeMediaDirection(sdp, "m=audio");
+
+    /// <summary>
+    /// 给失败摘要用的一行 SDP 概览：三类 m-line 是否在、音视频方向、候选定义数。
+    /// 完整 SDP 仍只在 Info 日志里展开；这条摘要进 Warn，默认级别也能落盘。
+    /// </summary>
+    private static string DescribeSdpSummary(string sdp)
+    {
+        var video = 0;
+        var audio = 0;
+        var application = 0;
+        var candidates = 0;
+        foreach (var rawLine in sdp.Replace("\r\n", "\n").Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.StartsWith("m=video", StringComparison.Ordinal))
+            {
+                video++;
+            }
+            else if (line.StartsWith("m=audio", StringComparison.Ordinal))
+            {
+                audio++;
+            }
+            else if (line.StartsWith("m=application", StringComparison.Ordinal))
+            {
+                application++;
+            }
+            else if (line.StartsWith("a=candidate:", StringComparison.Ordinal))
+            {
+                candidates++;
+            }
+        }
+
+        var videoDir = DescribeMediaDirection(sdp, "m=video");
+        var audioDir = DescribeMediaDirection(sdp, "m=audio");
+        return $"m-line video×{video}/audio×{audio}/application×{application}"
+               + $"，video={(videoDir.Length > 0 ? videoDir : "无")}"
+               + $"，audio={(audioDir.Length > 0 ? audioDir : "无")}"
+               + $"，SDP 内候选×{candidates}";
+    }
 
     /// <summary>
     /// 取某一段（<c>m=audio</c> / <c>m=video</c>）的方向。**必须分段**：手机一份 SDP 里有
@@ -2640,6 +2719,8 @@ public sealed class OdmfServer : IDisposable
     /// <param name="reason">写进日志的原因。</param>
     private void CheckCastFinished(string reason)
     {
+        int roundId;
+        long acceptTicksAtSchedule;
         lock (_castLock)
         {
             if (_castFinished || _castAnswerReceived)
@@ -2652,20 +2733,75 @@ public sealed class OdmfServer : IDisposable
                 return;      // 还没开始过一轮，不存在「失败」这回事
             }
 
-            // 连接全掉光了：只再给 GoneGrace 那么点时间（手机可能自己重连），其余情况走总预算。
+            // 连接全掉光了：只再给 _goneGrace 那么点时间（手机可能自己重连），其余情况走总预算。
             var noneLeft = Volatile.Read(ref _pairedAlive) == 0;
+            if (noneLeft && HasRecentlyOpenedConnection)
+            {
+                return;      // 有刚 accept 还没配对的新连接正在握手，别在这时收尾
+            }
+
             var since = noneLeft && _castLostUtc > _castStartUtc ? _castLostUtc : _castStartUtc;
-            var budget = noneLeft ? GoneGrace : _castBudget;
+            var budget = noneLeft ? _goneGrace : _castBudget;
 
             if (DateTime.UtcNow - since < budget)
             {
                 return;
             }
 
+            roundId = _castRoundId;
+            acceptTicksAtSchedule = Interlocked.Read(ref _lastAcceptTicks);
             _castFinished = true;
         }
 
-        _ = Task.Run(() => FinishCastAsync(reason));
+        _ = Task.Run(() => FinishCastAsync(
+            reason,
+            notifyPhone: true,
+            roundId: roundId,
+            cancelableByNewConnection: true,
+            acceptTicksAtSchedule: acceptTicksAtSchedule));
+    }
+
+    /// <summary>这个收尾任务对应的轮次是否还是当前轮（新 PairSuccess 会递增轮次号让它失效）。</summary>
+    private bool IsFinishStillCurrent(int roundId)
+    {
+        if (roundId <= 0)
+        {
+            return true;
+        }
+
+        lock (_castLock)
+        {
+            return _castFinished && _castRoundId == roundId;
+        }
+    }
+
+    /// <summary>
+    /// 看门狗准备收尾时再看一眼有没有新连接：手机可能在宽限期刚结束时重新拨 7236。
+    /// 只比较“收尾任务入队之后”是否又 accept 了新连接；已经存在的旧连接（例如
+    /// 本轮超时的半死会话）不阻止收尾。新连接随后配对成功会递增轮次号，更早被上面的
+    /// <see cref="IsFinishStillCurrent"/> 拦下。
+    /// </summary>
+    private bool AbortFinishIfNewActivity(int roundId, long acceptTicksAtSchedule)
+    {
+        lock (_castLock)
+        {
+            if (!_castFinished || _castRoundId != roundId)
+            {
+                return true;     // 新轮次已经开始，旧收尾直接退出
+            }
+
+            var latestAcceptTicks = Interlocked.Read(ref _lastAcceptTicks);
+            if (latestAcceptTicks != acceptTicksAtSchedule && Volatile.Read(ref _openConnections) > 0)
+            {
+                _castFinished = false;
+                _castLostUtc = DateTime.UtcNow;
+                _log.Info("ODMF", $"取消旧轮次 #{roundId} 的收尾：检测到新的 7236 连接，"
+                                  + "不发送 screen_cast_disconnect，继续等待新协商");
+                return true;
+            }
+
+            return false;
+        }
     }
 
     /// <summary>
@@ -2684,19 +2820,37 @@ public sealed class OdmfServer : IDisposable
     ///   <item>抛 <see cref="CastSessionFailed"/>，让 App 层补发 <c>screen_cast_disconnect</c>。</item>
     /// </list>
     /// </summary>
-    private async Task FinishCastAsync(string reason, bool notifyPhone = true)
+    private async Task FinishCastAsync(
+        string reason,
+        bool notifyPhone = true,
+        int roundId = 0,
+        bool cancelableByNewConnection = false,
+        long acceptTicksAtSchedule = 0)
     {
-        _log.Warn("ODMF", $"[STOP] 投屏收尾开始（{reason}）—— 顺序："
-                          + (notifyPhone
-                              ? "① screen_cast_disconnect ② bye ③ 拆媒体面 ④ 拆 7236"
-                              : "① 跳过 disconnect（退出/断开连接不踢手机回桌面）② bye ③ 拆媒体面 ④ 拆 7236"));
-        Breadcrumbs.Mark("odmf.stop.begin", reason);
+        if (!IsFinishStillCurrent(roundId))
+        {
+            _log.Info("ODMF", $"跳过旧轮次 #{roundId} 的收尾（{reason}）：当前轮次已变化");
+            return;
+        }
+
+        if (cancelableByNewConnection && AbortFinishIfNewActivity(roundId, acceptTicksAtSchedule))
+        {
+            return;
+        }
 
         List<Session> alive;
         lock (_castLock)
         {
             alive = _pairedSessions.ToList();
         }
+
+        _log.Warn("ODMF", $"[STOP] 投屏收尾开始（{reason}）—— 轮次 #{roundId}，"
+                          + $"attempts={_castAttempts}，answer={_castAnswerReceived}，"
+                          + $"interaction={Volatile.Read(ref _interactionsSeen)}，活跃配对={alive.Count}；顺序："
+                          + (notifyPhone
+                              ? "① screen_cast_disconnect ② bye ③ 拆媒体面 ④ 拆 7236"
+                              : "① 跳过 disconnect（退出/断开连接不踢手机回桌面）② bye ③ 拆媒体面 ④ 拆 7236"));
+        Breadcrumbs.Mark("odmf.stop.begin", reason);
 
         // ── ① 先宣告「投屏结束」（走 DataBus 46999，与 7236 无关）──
         // [!] **只有「投屏结束」这个动作才发它**（2026-11-19 用户定案）：
@@ -2715,7 +2869,16 @@ public sealed class OdmfServer : IDisposable
         //   停在「等 key」，每 10s 一条 913B；PC 一重连就被它当成「恢复上一场投屏」，
         //   于是「什么都没点画面自己出来」。11-03 22:44 那次连「手机跳桌面」都没出现，
         //   就是这个原因（15:57 那次跳了，因为当时媒体面还活着）。
-        var handler = notifyPhone ? CastSessionFailed : null;
+        if (cancelableByNewConnection && AbortFinishIfNewActivity(roundId, acceptTicksAtSchedule))
+        {
+            return;
+        }
+
+        var handler = notifyPhone && IsFinishStillCurrent(roundId) ? CastSessionFailed : null;
+        if (notifyPhone && handler is null && !IsFinishStillCurrent(roundId))
+        {
+            _log.Info("ODMF", $"跳过旧轮次 #{roundId} 的 screen_cast_disconnect：当前轮次已变化");
+        }
         if (handler is not null)
         {
             try
@@ -2734,12 +2897,12 @@ public sealed class OdmfServer : IDisposable
                 _log.Exception("ODMF", ex, "CastSessionFailed 处理失败（不影响后续收尾）");
             }
         }
-        else if (notifyPhone)
+        else if (notifyPhone && IsFinishStillCurrent(roundId))
         {
             _log.Warn("ODMF", "没有订阅 CastSessionFailed —— 手机收不到 screen_cast_disconnect，"
                               + "会一直停在「投屏中」而无法锁屏（App 层接线缺失）");
         }
-        else
+        else if (!notifyPhone)
         {
             // 退出/断开连接路径：故意不发 —— 发了手机会 `startActivity(HOME)` 跳桌面。
             _log.Info("ODMF", $"本轮收尾**不发** screen_cast_disconnect（{reason}）："
@@ -2774,16 +2937,25 @@ public sealed class OdmfServer : IDisposable
         }
 
         // ── ④ 状态复位 + 「这台手机断开了」事件 ──
-        lock (_castLock)
+        // 只有收尾仍是当前轮次时才清状态/通知 UI；如果等待期间新轮次已经 PairSuccess，
+        // 旧收尾绝不能把新一轮的 _castStartUtc、已连接状态一起抹掉。
+        if (IsFinishStillCurrent(roundId))
         {
-            _castAnswerReceived = false;
-            _castStartUtc = DateTime.MinValue;
-        }
+            lock (_castLock)
+            {
+                _castAnswerReceived = false;
+                _castStartUtc = DateTime.MinValue;
+            }
 
-        // UI 设备列表要把它从「已连接」降级成「连接过（上次连接 x 前）」。
-        // 必须在任何早退之前发 —— 没有订阅 CastSessionFailed 也不能漏掉这一步。
-        NotifyCastEnded(alive.Count > 0 ? alive[0].Peer : string.Empty);
-        Breadcrumbs.Mark("odmf.stop.3", $"media×{alive.Count}");
+            // UI 设备列表要把它从「已连接」降级成「连接过（上次连接 x 前）」。
+            // 必须在任何早退之前发 —— 没有订阅 CastSessionFailed 也不能漏掉这一步。
+            NotifyCastEnded(alive.Count > 0 ? alive[0].Peer : string.Empty);
+            Breadcrumbs.Mark("odmf.stop.3", $"media×{alive.Count}");
+        }
+        else
+        {
+            _log.Info("ODMF", $"旧轮次 #{roundId} 收尾已过期：跳过状态复位和 CastEnded 通知");
+        }
 
         // [*] 最后一步：把自己这边的 7236 连接也拆掉。
         //   留着它们会让 HasLivePairedSession 一直为真，于是下一次用户在手机上点「投屏」时
@@ -2854,14 +3026,16 @@ public sealed class OdmfServer : IDisposable
     /// </summary>
     public Task RequestStopCastAsync(string reason, bool notifyPhone = true)
     {
+        int roundId;
         lock (_castLock)
         {
+            roundId = _castRoundId;
             _castFinished = true;      // 幂等：后面看门狗不会再来一遍
             _castAnswerReceived = false;
             _castStartUtc = DateTime.MinValue;
         }
 
-        return FinishCastAsync(reason, notifyPhone);
+        return FinishCastAsync(reason, notifyPhone, roundId, cancelableByNewConnection: false);
     }
 
     /// <summary>
@@ -3069,6 +3243,7 @@ public sealed class OdmfServer : IDisposable
         CancellationToken ct)
     {
         var json = BuildSetParameterJson(session);
+        session.SetParametersSent++;
 
         var ew = session.InteractionWidth > 0 ? session.InteractionWidth : _castWidth;
         var eh = session.InteractionHeight > 0 ? session.InteractionHeight : _castHeight;
@@ -3153,6 +3328,7 @@ public sealed class OdmfServer : IDisposable
         {
             // [*] 拿到 answer 才说明**协商真的走通了**；同时让看门狗停止失败判定。
             session.AnswerReceived = true;
+            session.AnswerReceivedUtc = DateTime.UtcNow;
             _castAnswerReceived = true;
             _log.Info("ODMF", $"[OK] {session.Peer} 上收到手机 answer —— 这条连接的媒体面打通了");
         }

@@ -323,7 +323,13 @@ public sealed class LogService
         }
 
         var alwaysKeep = category is "Health" or "Crash";
-        if (!alwaysKeep && level < MinimumLevel)
+
+        // 按类别勾选的是 Info 日志：即使全局级别是「警告和错误」或「只记错误」，
+        // 被选中的模块仍然记录 Info；未选中的模块继续按全局级别过滤。
+        var selectedInfo = !alwaysKeep
+                           && level == LogLevel.Info
+                           && Filter.IsCategorySelected(category);
+        if (!alwaysKeep && level < MinimumLevel && !selectedInfo)
         {
             return;
         }

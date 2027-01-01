@@ -22,7 +22,12 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
     /// <summary>解码队列上限（≈400ms@60fps）。只当突发缓冲用，真正的积压按媒体时间判断。</summary>
     private const int MaxQueue = 24;
 
+    /// <summary>单帧宽高/像素上限：防止异常的 H.264 SPS 把 BGRA 缓冲撑爆。</summary>
+    private const int MaxFrameSide = 8192;
+    private const long MaxFramePixels = 16_000_000;
+
     private readonly Action<byte[], int, int> _onFrame;
+    private readonly Action<CastHwFrame>? _onHwFrame;
     private readonly Action<string> _log;
     private readonly Action<string> _logWarn;
     private readonly Action<int, int>? _onPadding;
@@ -33,6 +38,16 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
     private AVFrame* _frame;
     private AVPacket* _packet;
     private SwsContext* _sws;
+    private AVBufferRef* _hwDevice;
+    private CastD3DHwRenderer? _hwRenderer;
+    private AVFrame* _probeFrame;
+    private AVFrame* _downloadFrame;
+    private bool _hwActive;
+    private bool _hwRuntimeFallback;
+    private bool _probeFailLogged;
+    private bool _downloadFailLogged;
+    private int _hwColorKey = -1;
+    private static readonly AVCodecContext_get_format GetFormatDelegate = GetFormat;
     private int _width;
     private int _height;
     private int _outWidth;
@@ -128,11 +143,14 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
     private byte[]? _bgra;
     private volatile bool _disposed;
     private bool _nativeFailureLogged;
+    private bool _frameSizeWarned;
 
     public CastFfmpegDecoder(Action<byte[], int, int> onFrame, Action<string> log,
-        Action<int, int>? onPadding = null, Action<string>? logWarn = null)
+        Action<int, int>? onPadding = null, Action<string>? logWarn = null,
+        Action<CastHwFrame>? onHwFrame = null)
     {
         _onFrame = onFrame;
+        _onHwFrame = onHwFrame;
         _log = log;
         _logWarn = logWarn ?? log;
         _onPadding = onPadding;
@@ -337,6 +355,26 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
         // 整包耗时（解码 + 转换 + 上屏回调）都算进这一窗口的统计里。
         var startedTicks = Stopwatch.GetTimestamp();
 
+        try
+        {
+            DecodePacket(job);
+        }
+        catch (Exception ex) when (_hwActive && !_disposed)
+        {
+            // 少数显卡/驱动能打开 D3D11VA，但实际解码时才报错；如果不尽快切回软解，
+            // WorkerLoop 会一直丢帧，用户只能看到黑屏。
+            _logWarn($"[CAST] D3D11VA 硬解解码失败（{ex.GetType().Name}: {ex.Message}），切换到软解并等待关键帧");
+            SwitchToSoftwareAfterHardwareError();
+            Interlocked.Increment(ref _statDropped);
+            _skipToKeyFrame = true;
+            RequestKeyFrameThrottled();
+        }
+
+        RecordDecodeStats(startedTicks);
+    }
+
+    private void DecodePacket(FrameJob job)
+    {
         var ret = ffmpeg.av_new_packet(_packet, job.Data.Length);
         if (ret < 0)
         {
@@ -380,7 +418,6 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
         }
 
         ReceiveFrames();
-        RecordDecodeStats(startedTicks);
     }
 
     /// <summary>
@@ -406,11 +443,26 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
             gotAny = true;
             try
             {
+                if (!IsReasonableFrameSize(_frame->width, _frame->height))
+                {
+                    if (!_frameSizeWarned)
+                    {
+                        _frameSizeWarned = true;
+                        _logWarn($"[CAST] 视频帧尺寸超出上限（{_frame->width}×{_frame->height}），异常帧直接丢弃");
+                    }
+
+                    continue;
+                }
+
                 // 上一帧还压在 UI 没画走：只解码不转换，省掉这一帧 4~6ms 的 sws 开销。
                 // 参考链照样往前走，只是这一张不必转成 BGRA 交出去。
                 if (ShouldPublish is { } should && !should())
                 {
                     Interlocked.Increment(ref _statSkipped);
+                }
+                else if (_hwActive && _frame->format == (int)AVPixelFormat.AV_PIX_FMT_D3D11)
+                {
+                    ConvertHw(_frame);
                 }
                 else
                 {
@@ -514,6 +566,88 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
 
     private static double TicksToMs(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
+    private void ResetGeometryIfNeeded(int width, int height)
+    {
+        // 分辨率/方向变了，裁剪和 sws 都要重来。
+        if (width == _width && height == _height)
+        {
+            return;
+        }
+
+        _width = width;
+        _height = height;
+        _cropL = 0;
+        _cropR = 0;
+        _cropT = 0;
+        _cropB = 0;
+        _cropDone = false;
+        _cropProbes = 90;
+        _padTop = 0;
+        _padBottom = 0;
+        _padProbeBudget = 240;
+        _padCropTop = 0;
+        _padCropBottom = 0;
+        _padCandidateTop = 0;
+        _padCandidateBottom = 0;
+        _padCandidateHits = 0;
+        _padRecheckIn = 300;
+        _format = -1;
+        _outWidth = 0;
+        _outHeight = 0;
+        _hwColorKey = -1;
+        if (_sws != null)
+        {
+            ffmpeg.sws_freeContext(_sws);
+            _sws = null;
+        }
+    }
+
+    /// <summary>
+    /// 手机竖屏编码会在左右补纯黑 padding（这台 OPPO 实测 104px）；
+    /// 只对竖屏做这项裁剪，横屏的上下黑边另走 UpdateTouchPadding。
+    /// 开头几帧可能整屏全黑，此时左右各 1/3 的“黑边”会被面积校验否掉，继续逐帧探测。
+    /// 硬解路径拿不到 CPU Y 平面时允许传 null，只推进探测次数，不读取像素。
+    /// </summary>
+    private void DetectCropIfNeeded(AVFrame* frame, int width, int height)
+    {
+        if (_cropDone || _cropProbes <= 0)
+        {
+            if (_cropProbes <= 0)
+            {
+                _cropDone = true;
+            }
+
+            return;
+        }
+
+        _cropProbes--;
+        if (frame == null)
+        {
+            if (_cropProbes <= 0)
+            {
+                _cropDone = true;
+            }
+
+            return;
+        }
+
+        var (left, right, top, bottom) = DetectPadding(frame, width, height);
+        if (left > 0 || right > 0 || top > 0 || bottom > 0)
+        {
+            _cropL = left;
+            _cropR = right;
+            _cropT = top;
+            _cropB = bottom;
+            _cropDone = true;
+            _log($"[CAST] 检测到手机编码 padding：左{left}/右{right}/上{top}/下{bottom}，"
+                 + $"输出 {width - left - right}×{height - top - bottom}");
+        }
+        else if (_cropProbes <= 0)
+        {
+            _cropDone = true;
+        }
+    }
+
     private void Convert(AVFrame* frame)
     {
         var width = frame->width;
@@ -523,57 +657,8 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
             return;
         }
 
-        // 分辨率/方向变了，裁剪和 sws 都要重来。
-        if (width != _width || height != _height)
-        {
-            _width = width;
-            _height = height;
-            _cropL = 0;
-            _cropR = 0;
-            _cropT = 0;
-            _cropB = 0;
-            _cropDone = false;
-            _cropProbes = 90;
-            _padTop = 0;
-            _padBottom = 0;
-            _padProbeBudget = 240;
-            _padCropTop = 0;
-            _padCropBottom = 0;
-            _padCandidateTop = 0;
-            _padCandidateBottom = 0;
-            _padCandidateHits = 0;
-            _padRecheckIn = 300;
-            _format = -1;
-            _outWidth = 0;
-            _outHeight = 0;
-            if (_sws != null)
-            {
-                ffmpeg.sws_freeContext(_sws);
-                _sws = null;
-            }
-        }
-
-        // 手机竖屏编码会在左右补纯黑 padding（这台 OPPO 实测 104px）；
-        // 只对竖屏做这项裁剪，横屏的上下黑边另走 UpdateTouchPadding 只量不裁。
-        // 开头几帧可能整屏全黑，此时左右各 1/3 的“黑边”会被面积校验否掉，继续逐帧探测。
-        if (!_cropDone && _cropProbes-- > 0)
-        {
-            var (left, right, top, bottom) = DetectPadding(frame, width, height);
-            if (left > 0 || right > 0 || top > 0 || bottom > 0)
-            {
-                _cropL = left;
-                _cropR = right;
-                _cropT = top;
-                _cropB = bottom;
-                _cropDone = true;
-                _log($"[CAST] 检测到手机编码 padding：左{left}/右{right}/上{top}/下{bottom}，"
-                     + $"输出 {width - left - right}×{height - top - bottom}");
-            }
-            else if (_cropProbes <= 0)
-            {
-                _cropDone = true;
-            }
-        }
+        ResetGeometryIfNeeded(width, height);
+        DetectCropIfNeeded(frame, width, height);
 
         // 手机横屏帧上下常带一条纯黑取景框 padding（20:9 屏塞进 16:9 画布时补的）。
         // 2026-12-14 起这条黑带会被裁掉（见 UpdateTouchPadding / ApplyPadCrop），
@@ -581,6 +666,113 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
         var outWidth = width - _cropL - _cropR;
         var outHeight = height - _cropT - _cropB;
         if (outWidth <= 1 || outHeight <= 1)
+        {
+            return;
+        }
+
+        EmitSoftware(frame, width, height, outWidth, outHeight);
+        UpdateTouchPadding(frame, width, height);
+    }
+
+    /// <summary>
+    /// D3D11VA 硬解帧：几何/裁剪探测需要 CPU Y 平面时偶尔用 av_hwframe_transfer_data
+    /// 取一份软件帧；真正上屏走 GPU 视频处理器，不做整帧回读。
+    /// 硬解链路不可用时自动下载成软件帧走原来的 sws_scale 路径。
+    /// </summary>
+    private void ConvertHw(AVFrame* frame)
+    {
+        var width = frame->width;
+        var height = frame->height;
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        ResetGeometryIfNeeded(width, height);
+
+        var cropProbeNeeded = !_cropDone && _cropProbes > 0;
+
+        // 先推进上下 padding 的探测节奏：需要读像素时才下载一份软件帧。
+        var padProbeNeeded = ShouldProbeTouchPadding(width, height);
+        AVFrame* probe = null;
+        if ((cropProbeNeeded || padProbeNeeded) &&
+            TryDownloadHwFrame(frame, ref _probeFrame, out var downloadedProbe))
+        {
+            probe = downloadedProbe;
+        }
+
+        if (cropProbeNeeded)
+        {
+            DetectCropIfNeeded(probe, width, height);
+        }
+
+        var outWidth = width - _cropL - _cropR;
+        var outHeight = height - _cropT - _cropB;
+        if (outWidth <= 1 || outHeight <= 1)
+        {
+            return;
+        }
+
+        var renderer = _hwRenderer;
+        if (renderer is null || renderer.IsBroken)
+        {
+            // 运行中 D3DImage/共享表面失效：本帧及后续帧自动退回 CPU 软解上屏。
+            if (TryDownloadHwFrame(frame, ref _downloadFrame, out var downloaded))
+            {
+                PreserveColorMetadata(frame, downloaded);
+                EmitSoftware(downloaded, width, height, outWidth, outHeight);
+            }
+
+            if (padProbeNeeded && probe != null)
+            {
+                UpdateTouchPaddingPixels(probe, width, height);
+            }
+
+            return;
+        }
+
+        if (_onHwFrame is null)
+        {
+            return;
+        }
+
+        var space = _forceSpace ?? SpaceFromFrame(frame);
+        var full = _forceFullRange ?? frame->color_range == AVColorRange.AVCOL_RANGE_JPEG;
+        LogHwColorOnce(frame, space, full);
+
+        var clone = ffmpeg.av_frame_clone(frame);
+        if (clone != null)
+        {
+            var hwFrame = new CastHwFrame
+            {
+                Frame = clone,
+                Renderer = renderer,
+                Width = width,
+                Height = height,
+                OutWidth = outWidth,
+                OutHeight = outHeight,
+                CropL = _cropL,
+                CropR = _cropR,
+                CropT = _cropT,
+                CropB = _cropB,
+                ColorSpace = space,
+                FullRange = full,
+            };
+
+            var started = Stopwatch.GetTimestamp();
+            _onHwFrame(hwFrame);
+            Interlocked.Add(ref _statConvertTicks, Stopwatch.GetTimestamp() - started);
+        }
+
+        if (padProbeNeeded && probe != null)
+        {
+            UpdateTouchPaddingPixels(probe, width, height);
+        }
+    }
+
+    private void EmitSoftware(AVFrame* frame, int width, int height, int outWidth, int outHeight)
+    {
+        if (!IsReasonableFrameSize(width, height) || !IsReasonableFrameSize(outWidth, outHeight))
         {
             return;
         }
@@ -613,7 +805,7 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
 
             // 关键：sws_scale 会写到“逻辑长度”之后（SIMD padding）。这里必须留 guard，
             // 否则每帧都越过 byte[] 末尾，堆被踩坏后表现为随机 coreclr 闪退。
-            _bgra = new byte[outWidth * outHeight * 4 + 4096];
+            _bgra = new byte[checked(outWidth * outHeight * 4 + 4096)];
         }
 
         // YUV -> RGB 的色彩空间 / 量化范围对齐（放在 sws 建好之后、sws_scale 之前）。
@@ -660,7 +852,98 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
         }
 
         _onFrame(bgra, outWidth, outHeight);
-        UpdateTouchPadding(frame, width, height);
+    }
+
+    private bool TryDownloadHwFrame(AVFrame* src, ref AVFrame* target, out AVFrame* frame)
+    {
+        frame = null;
+        if (target == null)
+        {
+            target = ffmpeg.av_frame_alloc();
+        }
+
+        if (target == null)
+        {
+            return false;
+        }
+
+        ffmpeg.av_frame_unref(target);
+        var ret = ffmpeg.av_hwframe_transfer_data(target, src, 0);
+        if (ret < 0)
+        {
+            var isProbe = target == _probeFrame;
+            if (isProbe ? !_probeFailLogged : !_downloadFailLogged)
+            {
+                if (isProbe)
+                {
+                    _probeFailLogged = true;
+                }
+                else
+                {
+                    _downloadFailLogged = true;
+                }
+
+                _logWarn($"[CAST] D3D11VA 帧回读 CPU 失败（{ret}），本帧跳过探测/回退");
+            }
+
+            return false;
+        }
+
+        frame = target;
+        return true;
+    }
+
+    private static void PreserveColorMetadata(AVFrame* src, AVFrame* dst)
+    {
+        dst->colorspace = src->colorspace;
+        dst->color_range = src->color_range;
+    }
+
+    private void LogHwColorOnce(AVFrame* frame, int space, bool full)
+    {
+        var key = (space << 8) | (full ? 1 : 0);
+        if (key == _hwColorKey)
+        {
+            return;
+        }
+
+        _hwColorKey = key;
+        var text = $"[CAST] 硬解颜色：{SpaceName(space)} / {(full ? "full" : "limited")} range"
+                   + $"（帧声明 colorspace={(int)frame->colorspace} range={(int)frame->color_range}）";
+        if ((int)frame->colorspace == (int)AVColorSpace.AVCOL_SPC_UNSPECIFIED)
+        {
+            _logWarn(text + "——手机没声明色彩空间，按分辨率猜的");
+        }
+        else
+        {
+            _log(text);
+        }
+    }
+
+    private static AVPixelFormat GetFormat(AVCodecContext* ctx, AVPixelFormat* fmt)
+    {
+        for (var i = 0; i < 64; i++)
+        {
+            var format = fmt[i];
+            if (format == AVPixelFormat.AV_PIX_FMT_NONE)
+            {
+                break;
+            }
+
+            if (format == AVPixelFormat.AV_PIX_FMT_D3D11)
+            {
+                return format;
+            }
+        }
+
+        return fmt[0];
+    }
+
+    private static bool IsReasonableFrameSize(int width, int height)
+    {
+        return width > 0 && height > 0 &&
+               width <= MaxFrameSide && height <= MaxFrameSide &&
+               (long)width * height <= MaxFramePixels;
     }
 
     /// <summary>
@@ -682,11 +965,25 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
             return;
         }
 
+        if (!ShouldProbeTouchPadding(width, height))
+        {
+            return;
+        }
+
+        UpdateTouchPaddingPixels(frame, width, height);
+    }
+
+    /// <summary>
+    /// 推进横屏上下取景框的探测节奏，返回这一帧是否需要真的读 CPU Y 平面。
+    /// 硬解路径在下载探测帧之前调用它，软件路径在 <see cref="UpdateTouchPadding"/> 里调用。
+    /// </summary>
+    private bool ShouldProbeTouchPadding(int width, int height)
+    {
         if (height > width)
         {
             // 竖屏的 padding 在左右，已经由 _cropL/_cropR 裁掉；上下没有手机 padding。
             SetTouchPadding(0, 0);
-            return;
+            return false;
         }
 
         // 探测节奏（2026-12-14 第二版）。原来的写法是「量到一次就 _padDone = true，
@@ -701,7 +998,7 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
         {
             if (--_padRecheckIn > 0)
             {
-                return;
+                return false;
             }
 
             // [!] 这里不能再马上把 _padRecheckIn 重置成 300：
@@ -710,18 +1007,30 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
             // 用户换应用（黑带变厚/变薄）之后画面就再也跟不上了。
             // 先逐帧复测，等下面「和现在差不多」那条确认稳定了再放回 300。
             _padRecheckIn = 1;
+            return true;
         }
-        else if (_padProbeBudget > 0)
+
+        if (_padProbeBudget > 0)
         {
             _padProbeBudget--;
+            return true;
         }
-        else if (--_padRecheckIn > 0)
+
+        if (--_padRecheckIn > 0)
         {
+            return false;
+        }
+
+        _padRecheckIn = 60;
+        return true;
+    }
+
+    private void UpdateTouchPaddingPixels(AVFrame* frame, int width, int height)
+    {
+        if (frame->format is not (0 or 12 or 23 or 24))
+        {
+            SetTouchPadding(0, 0);
             return;
-        }
-        else
-        {
-            _padRecheckIn = 60;
         }
 
         var stride = frame->linesize[0];
@@ -1159,39 +1468,257 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
             return;
         }
 
-        var codec = ffmpeg.avcodec_find_decoder(AVCodecID.AV_CODEC_ID_H264);
-        if (codec == null)
+        try
         {
-            throw new InvalidOperationException("FFmpeg 没有 H.264 解码器");
+            var codec = ffmpeg.avcodec_find_decoder(AVCodecID.AV_CODEC_ID_H264);
+            if (codec == null)
+            {
+                throw new InvalidOperationException("FFmpeg 没有 H.264 解码器");
+            }
+
+            _ctx = AllocCodecContext(codec);
+
+            // 先尝试 D3D11VA 硬解；任何一步失败都只记一行警告，继续按原来的纯软解打开解码器。
+            TryEnableHardware();
+
+            var ret = ffmpeg.avcodec_open2(_ctx, codec, null);
+            if (ret < 0 && _hwActive)
+            {
+                // 少数显卡/驱动会在打开阶段拒绝 D3D11VA 硬解：换一个干净的上下文重新按软解打开。
+                _logWarn($"[CAST] D3D11VA 硬解打开失败（{ret}），回退软解重试");
+                ReleaseDecoderCore();
+                ReleaseHardwareAfterInitFailure();
+                _ctx = AllocCodecContext(codec);
+                ret = ffmpeg.avcodec_open2(_ctx, codec, null);
+            }
+
+            if (ret < 0)
+            {
+                throw new InvalidOperationException($"avcodec_open2={ret}");
+            }
+
+            _frame = ffmpeg.av_frame_alloc();
+            _packet = ffmpeg.av_packet_alloc();
+            if (_frame == null || _packet == null)
+            {
+                throw new InvalidOperationException("av_frame_alloc/av_packet_alloc 返回空");
+            }
+        }
+        catch
+        {
+            ReleaseDecoderCore();
+            if (_hwActive)
+            {
+                ReleaseHardwareAfterInitFailure();
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>释放解码器本体；已交给 UI 的 D3D 渲染器和设备引用不在这里动。</summary>
+    private void ReleaseDecoderCore()
+    {
+        if (_sws != null)
+        {
+            ffmpeg.sws_freeContext(_sws);
+            _sws = null;
         }
 
-        _ctx = ffmpeg.avcodec_alloc_context3(codec);
-        if (_ctx == null)
+        if (_probeFrame != null)
+        {
+            var probe = _probeFrame;
+            _probeFrame = null;
+            ffmpeg.av_frame_free(&probe);
+        }
+
+        if (_downloadFrame != null)
+        {
+            var download = _downloadFrame;
+            _downloadFrame = null;
+            ffmpeg.av_frame_free(&download);
+        }
+
+        if (_frame != null)
+        {
+            var frame = _frame;
+            _frame = null;
+            ffmpeg.av_frame_free(&frame);
+        }
+
+        if (_packet != null)
+        {
+            var packet = _packet;
+            _packet = null;
+            ffmpeg.av_packet_free(&packet);
+        }
+
+        if (_ctx != null)
+        {
+            var ctx = _ctx;
+            _ctx = null;
+            ffmpeg.avcodec_free_context(&ctx);
+        }
+
+        _bgra = null;
+        _outWidth = 0;
+        _outHeight = 0;
+        _format = -1;
+        _colorKey = -1;
+        _hwColorKey = -1;
+    }
+
+    private void ReleaseHardwareAfterInitFailure()
+    {
+        _hwRenderer?.Dispose();
+        _hwRenderer = null;
+        if (_hwDevice != null)
+        {
+            var hwDevice = _hwDevice;
+            _hwDevice = null;
+            ffmpeg.av_buffer_unref(&hwDevice);
+        }
+
+        _hwActive = false;
+    }
+
+    private void SwitchToSoftwareAfterHardwareError()
+    {
+        // 解码线程不能立刻 Dispose 渲染器/设备：UI 线程可能还拿着上一帧的 CastHwFrame 在用。
+        // 标记损坏后保留到 Dispose()（等解码线程退出）再释放。
+        _hwRuntimeFallback = true;
+        _hwActive = false;
+        _hwRenderer?.MarkBroken("D3D11VA 硬解解码失败，已切换软解");
+        ReleaseDecoderCore();
+    }
+
+    private AVCodecContext* AllocCodecContext(AVCodec* codec)
+    {
+        var ctx = ffmpeg.avcodec_alloc_context3(codec);
+        if (ctx == null)
         {
             throw new InvalidOperationException("avcodec_alloc_context3 返回空");
         }
 
-        _ctx->pkt_timebase = new AVRational { num = 1, den = 90000 };
-        _ctx->thread_count = ReadThreadCount();
+        ctx->pkt_timebase = new AVRational { num = 1, den = 90000 };
+        ctx->thread_count = ReadThreadCount();
 
         // 和 WinUI 的 CastFfmpegPipeline 保持一致（2026-11-27 那份真机实测结论）：
         //   这台 OPPO 编出来的 H.264 是**单切片**码流，纯切片线程(slice)永远只有 1 个核在解，
         //   1080p60 一帧就要 ~8ms，正好吃掉 16.6ms 预算的一半，一有波动就掉帧。
         //   所以必须「帧线程 + 切片线程」(3)：libavcodec 按码流自己挑能用的那种。
         //   代价是解码器内部压 1~2 帧（≈16~32ms 延迟），相对于整条链路的端到端延迟可以忽略。
-        _ctx->thread_type = ReadFrameThreads()
+        ctx->thread_type = ReadFrameThreads()
             ? 3                                                    // FF_THREAD_FRAME | FF_THREAD_SLICE
             : ffmpeg.FF_THREAD_SLICE;
-        _ctx->flags |= ffmpeg.AV_CODEC_FLAG_LOW_DELAY;
+        ctx->flags |= ffmpeg.AV_CODEC_FLAG_LOW_DELAY;
+        return ctx;
+    }
 
-        var ret = ffmpeg.avcodec_open2(_ctx, codec, null);
-        if (ret < 0)
+    private void TryEnableHardware()
+    {
+        if (_onHwFrame is null || _hwRuntimeFallback)
         {
-            throw new InvalidOperationException($"avcodec_open2={ret}");
+            return;
         }
 
-        _frame = ffmpeg.av_frame_alloc();
-        _packet = ffmpeg.av_packet_alloc();
+        if (string.Equals(Environment.GetEnvironmentVariable("OHELPER_CAST_HW")?.Trim(), "0",
+                StringComparison.Ordinal))
+        {
+            _log("[CAST] 已通过 OHELPER_CAST_HW=0 关闭硬解，使用软解");
+            return;
+        }
+
+        // 视频处理器不支持自定义饱和度；用户显式调过饱和度时优先保持原来的颜色行为。
+        if (_saturation != 1 << 16)
+        {
+            _log("[CAST] 设置了 OHELPER_CAST_SATURATION，D3D11VA 硬解无法应用饱和度，改用软解");
+            return;
+        }
+
+        AVBufferRef* hw = null;
+        CastD3DHwRenderer? renderer = null;
+        try
+        {
+            var ret = ffmpeg.av_hwdevice_ctx_create(
+                &hw, AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA, null, null, 0);
+            if (ret < 0 || hw == null)
+            {
+                _logWarn($"[CAST] D3D11VA 设备创建失败（{ret}），使用软解");
+                return;
+            }
+
+            var hwDevice = (AVHWDeviceContext*)hw->data;
+            if (hwDevice == null || hwDevice->hwctx == null)
+            {
+                _logWarn("[CAST] D3D11VA 设备上下文为空，使用软解");
+                return;
+            }
+
+            var d3d = (AVD3D11VADeviceContext*)hwDevice->hwctx;
+            renderer = new CastD3DHwRenderer(
+                (IntPtr)(void*)d3d->device,
+                (IntPtr)(void*)d3d->device_context,
+                (IntPtr)(void*)d3d->video_device,
+                (IntPtr)(void*)d3d->video_context,
+                d3d->@lock.Pointer,
+                d3d->unlock.Pointer,
+                (IntPtr)d3d->lock_ctx,
+                _log,
+                _logWarn);
+            if (!renderer.Initialize())
+            {
+                renderer.Dispose();
+                renderer = null;
+                return;
+            }
+
+            _ctx->hw_device_ctx = ffmpeg.av_buffer_ref(hw);
+            if (_ctx->hw_device_ctx == null)
+            {
+                _logWarn("[CAST] 绑定 D3D11VA 设备失败（av_buffer_ref 返回空），使用软解");
+                renderer.Dispose();
+                renderer = null;
+                return;
+            }
+
+            _ctx->get_format = (AVCodecContext_get_format_func)GetFormatDelegate;
+
+            // 硬解由 GPU 完成，1 个解码线程足够，也避免帧线程和硬件表面池互相等待。
+            _ctx->thread_count = 1;
+            _hwDevice = hw;
+            hw = null;      // 所有权转给 _hwDevice，由 Dispose 释放
+            _hwRenderer = renderer;
+            _hwActive = true;
+            _log("[CAST] 投屏解码：D3D11VA 硬解 + D3DImage（失败自动回退软解）");
+        }
+        catch (Exception ex)
+        {
+            _logWarn($"[CAST] 启用 D3D11VA 硬解异常（{ex.GetType().Name}: {ex.Message}），使用软解");
+            renderer?.Dispose();
+            _hwRenderer = null;
+            _hwActive = false;
+            if (_ctx != null && _ctx->hw_device_ctx != null)
+            {
+                var ctxHw = _ctx->hw_device_ctx;
+                ffmpeg.av_buffer_unref(&ctxHw);
+                _ctx->hw_device_ctx = null;
+            }
+
+            if (_hwDevice != null)
+            {
+                var deviceRef = _hwDevice;
+                ffmpeg.av_buffer_unref(&deviceRef);
+                _hwDevice = null;
+            }
+        }
+        finally
+        {
+            if (hw != null)
+            {
+                ffmpeg.av_buffer_unref(&hw);
+            }
+        }
     }
 
     public void Dispose()
@@ -1221,6 +1748,24 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
                 _sws = null;
             }
 
+            if (_probeFrame != null)
+            {
+                var probe = _probeFrame;
+                ffmpeg.av_frame_free(&probe);
+                _probeFrame = null;
+            }
+
+            if (_downloadFrame != null)
+            {
+                var download = _downloadFrame;
+                ffmpeg.av_frame_free(&download);
+                _downloadFrame = null;
+            }
+
+            // 先放掉 D3D9/D3D11 共享表面和视频处理器，再断开 FFmpeg 的 D3D11 设备。
+            _hwRenderer?.Dispose();
+            _hwRenderer = null;
+
             if (_frame != null)
             {
                 var frame = _frame;
@@ -1240,6 +1785,13 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
                 var ctx = _ctx;
                 ffmpeg.avcodec_free_context(&ctx);
                 _ctx = null;
+            }
+
+            if (_hwDevice != null)
+            {
+                var hwDevice = _hwDevice;
+                ffmpeg.av_buffer_unref(&hwDevice);
+                _hwDevice = null;
             }
 
             // 一帧 BGRA 缓冲（1080p ≈ 8MB、2K ≈ 20MB）跟着解码器一起放掉，
@@ -1310,7 +1862,12 @@ internal sealed unsafe class CastFfmpegDecoder : IDisposable
 
     private static IntPtr Resolve(string libraryName, System.Reflection.Assembly assembly, DllImportSearchPath? searchPath)
     {
-        var dir = Path.Combine(AppContext.BaseDirectory, "third_party", "ffmpeg", "bin", "x64");
+        var dir = ffmpeg.RootPath;
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            dir = Path.Combine(AppContext.BaseDirectory, "third_party", "ffmpeg", "bin", "x64");
+        }
+
         foreach (var name in new[] { libraryName, libraryName + ".dll" })
         {
             var full = Path.Combine(dir, name);

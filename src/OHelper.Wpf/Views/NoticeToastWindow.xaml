@@ -26,7 +26,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type Button}">
-                        <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="4">
+                        <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="6">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -97,11 +97,11 @@
 
                 <!-- 标题/正文按内容自适应：空行归一（见 Normalize），行高固定 + 行数上限，
                      短内容不会被撑出多余空白，长内容最多 2/5 行后省略。 -->
-                <TextBlock x:Name="TitleText" FontWeight="SemiBold" FontSize="13.5" TextWrapping="Wrap"
+                <TextBlock x:Name="TitleText" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap"
                            LineHeight="19" LineStackingStrategy="BlockLineHeight"
                            TextTrimming="CharacterEllipsis"
                            Foreground="{DynamicResource TextPrimaryBrush}" />
-                <TextBlock x:Name="BodyText" TextWrapping="Wrap" Margin="0,3,0,0" FontSize="12.5"
+                <TextBlock x:Name="BodyText" TextWrapping="Wrap" Margin="0,3,0,0" FontSize="13"
                            LineHeight="18" LineStackingStrategy="BlockLineHeight"
                            TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" />
             </StackPanel>

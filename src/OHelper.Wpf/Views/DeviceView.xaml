@@ -124,12 +124,21 @@
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
 
+                                            <!-- 设备示意图：浅蓝圆底 + 细线手机轮廓，保持简约 -->
                                             <Border Grid.Column="0" Width="40" Height="40" CornerRadius="20"
-                                                    Background="{DynamicResource AccentBrush}"
+                                                    Background="{DynamicResource AccentSoftBrush}"
                                                     VerticalAlignment="Center">
-                                                <TextBlock Text="&#xE8EA;" FontFamily="{StaticResource IconFontFamily}"
-                                                           FontSize="16" Foreground="{DynamicResource TextOnAccentBrush}"
-                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                <Viewbox Width="20" Height="20"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Path Data="M8 3.5h8a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"
+                                                              Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6"
+                                                              StrokeLineJoin="Round" Fill="Transparent" />
+                                                        <Path Data="M10 18.2h4"
+                                                              Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6"
+                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                    </Canvas>
+                                                </Viewbox>
                                             </Border>
 
                                             <StackPanel Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center">

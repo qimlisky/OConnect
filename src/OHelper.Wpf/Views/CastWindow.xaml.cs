@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -10,13 +11,16 @@ using OHelper.Wpf.Hosting;
 namespace OHelper.Wpf.Views;
 
 /// <summary>
-/// 官方 ODMF 投屏的显示窗口。只负责取一帧 BGRA 上屏；解码在 CastFfmpegDecoder，
-/// 窗口生命周期由 CastSessionHost 管。
+/// 官方 ODMF 投屏的显示窗口。软解帧走 WriteableBitmap，D3D11VA 硬解帧走 D3DImage
+/// 共享表面；解码在 CastFfmpegDecoder，窗口生命周期由 CastSessionHost 管。
 /// </summary>
 public partial class CastWindow : Window
 {
     private readonly Action _onClosed;
     private WriteableBitmap? _bitmap;
+    private D3DImage? _d3dImage;
+    private IntPtr _hwSurface;
+    private long _hwUnavailableAtMs;
     private int _videoWidth;
     private int _videoHeight;
     private bool _applyingSize;
@@ -54,7 +58,11 @@ public partial class CastWindow : Window
             // 窗口对象一起留在托管堆里等 GC，先断引用再回调宿主（宿主会同步释放
             // 解码器/音频/帧缓冲，见 CastSessionHost.OnWindowClosed/CloseForPhoneStop）。
             FrameImage.Source = null;
+            HwImage.Source = null;
             _bitmap = null;
+            _d3dImage = null;
+            _hwSurface = IntPtr.Zero;
+            _hwUnavailableAtMs = 0;
             _onClosed();
 
             // 宿主收尾完成后再做真正的深度回收（强制 GC + LOH 压缩），而不是只修剪工作集。
@@ -86,12 +94,33 @@ public partial class CastWindow : Window
 
     public void SetFrame(byte[] bgra, int width, int height)
     {
-        if (width <= 1 || height <= 1 || bgra.Length < width * height * 4)
+        if (width <= 1 || height <= 1)
+        {
+            return;
+        }
+
+        var stride = (long)width * 4;
+        var requiredBytes = stride * height;
+        if (stride > int.MaxValue || requiredBytes > int.MaxValue || bgra.Length < requiredBytes)
         {
             return;
         }
 
         SetVideoSize(width, height);
+
+        // 软解帧恢复（硬解运行中失效后的自动回退）：收起 D3DImage，回到 WriteableBitmap。
+        if (_d3dImage is not null || HwImage.Visibility != Visibility.Collapsed)
+        {
+            HwImage.Visibility = Visibility.Collapsed;
+            HwImage.Source = null;
+            _d3dImage = null;
+            _hwSurface = IntPtr.Zero;
+        }
+
+        if (FrameImage.Visibility != Visibility.Visible)
+        {
+            FrameImage.Visibility = Visibility.Visible;
+        }
 
         if (_bitmap is null || _bitmap.PixelWidth != width || _bitmap.PixelHeight != height)
         {
@@ -107,6 +136,115 @@ public partial class CastWindow : Window
         if (HintText.Visibility != Visibility.Collapsed)
         {
             HintText.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>
+    /// D3D11VA 硬解帧上屏：把解码器给出的 GPU 帧交给视频处理器缩放/转 BGRA 到共享 D3D9Ex
+    /// 表面，再通过 <see cref="D3DImage"/> 交给 WPF 合成。任何一步失败都会把渲染器标坏，
+    /// 解码器下一帧自动回退到 <see cref="SetFrame"/> 的软解路径。
+    /// </summary>
+    internal void SetHwFrame(CastHwFrame hwFrame)
+    {
+        try
+        {
+            var renderer = hwFrame.Renderer;
+            if (!renderer.TryPrepare(hwFrame))
+            {
+                if (string.IsNullOrEmpty(renderer.BrokenReason))
+                {
+                    renderer.MarkBroken("准备共享输出表面失败");
+                }
+
+                return;
+            }
+
+            var surface = renderer.Surface;
+            if (surface == IntPtr.Zero)
+            {
+                renderer.MarkBroken("共享输出表面为空");
+                return;
+            }
+
+            SetVideoSize(hwFrame.OutWidth, hwFrame.OutHeight);
+
+            var d3d = _d3dImage;
+            if (d3d is null)
+            {
+                d3d = new D3DImage();
+                _d3dImage = d3d;
+                HwImage.Source = d3d;
+            }
+
+            if (!d3d.IsFrontBufferAvailable)
+            {
+                // 窗口刚显示/切显示器时前台缓冲可能短暂还没就绪，别第一帧就判死；
+                // 连续 1.5 秒都不可用（典型是远程桌面/纯软件渲染）才回退软解。
+                var now = Environment.TickCount64;
+                if (_hwUnavailableAtMs == 0)
+                {
+                    _hwUnavailableAtMs = now;
+                }
+                else if (now - _hwUnavailableAtMs > 1500)
+                {
+                    renderer.MarkBroken("D3DImage 前台缓冲不可用（可能处于远程桌面/软件渲染）");
+                }
+
+                return;
+            }
+
+            _hwUnavailableAtMs = 0;
+
+            d3d.Lock();
+            try
+            {
+                if (_hwSurface != surface)
+                {
+                    d3d.SetBackBuffer(D3DResourceType.IDirect3DSurface9, surface);
+                    _hwSurface = surface;
+                }
+
+                if (!renderer.TryBlt(hwFrame))
+                {
+                    if (string.IsNullOrEmpty(renderer.BrokenReason))
+                    {
+                        renderer.MarkBroken("视频处理器 Blt 失败");
+                    }
+
+                    return;
+                }
+
+                d3d.AddDirtyRect(new Int32Rect(0, 0, hwFrame.OutWidth, hwFrame.OutHeight));
+            }
+            finally
+            {
+                d3d.Unlock();
+            }
+
+            if (FrameImage.Visibility != Visibility.Collapsed)
+            {
+                FrameImage.Visibility = Visibility.Collapsed;
+            }
+
+            if (HwImage.Visibility != Visibility.Visible)
+            {
+                HwImage.Visibility = Visibility.Visible;
+            }
+
+            if (HintText.Visibility != Visibility.Collapsed)
+            {
+                HintText.Visibility = Visibility.Collapsed;
+            }
+        }
+        catch (Exception ex)
+        {
+            hwFrame.Renderer.MarkBroken($"D3DImage 上屏异常：{ex.GetType().Name} {ex.Message}");
+            AppHost.Current?.Log.Warn("Cast",
+                $"[CAST] 硬解上屏异常，回退软解：{ex.GetType().Name} {ex.Message}");
+        }
+        finally
+        {
+            hwFrame.Dispose();
         }
     }
 

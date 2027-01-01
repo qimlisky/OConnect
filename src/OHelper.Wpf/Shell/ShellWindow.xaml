@@ -9,6 +9,7 @@
         WindowStyle="None"
         ResizeMode="CanResize"
         Background="{DynamicResource WindowBgBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         FontFamily="{StaticResource UiFontFamily}"
@@ -79,13 +80,6 @@
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal"
                             VerticalAlignment="Center" Margin="0,0,6,0">
-                    <Button x:Name="QuickPanelButton"
-                            Style="{StaticResource TitleBarButton}"
-                            Width="36" FontSize="12"
-                            Content="&#xE8A9;"
-                            ToolTip="快捷面板（文件 / 投屏 / 耳机 / 通知）"
-                            AutomationProperties.Name="打开快捷面板"
-                            Click="OnQuickPanelClick" />
                     <Button x:Name="ThemeButton"
                             Style="{StaticResource TitleBarButton}"
                             Width="36" FontSize="12"
@@ -109,14 +103,13 @@
             <!-- ======================= 主体 ======================= -->
             <Grid Grid.Row="1">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="NavColumn" Width="150" />
+                    <ColumnDefinition x:Name="NavColumn" Width="174" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
                 <Border Grid.Column="0"
                         Background="{DynamicResource NavBgBrush}"
-                        BorderBrush="{DynamicResource DividerBrush}"
-                        BorderThickness="0,0,1,0">
+                        BorderThickness="0">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*" />
@@ -131,7 +124,7 @@
                             <StackPanel x:Name="NavPanel" />
                         </ScrollViewer>
 
-                        <StackPanel Grid.Row="1" Margin="0,4,0,0">
+                        <StackPanel Grid.Row="1" Margin="0,4,0,12">
                             <RadioButton x:Name="SettingsNav"
                                          Style="{StaticResource NavItem}"
                                          GroupName="Nav"
@@ -153,7 +146,7 @@
                     </Grid>
                 </Border>
 
-                <ContentControl x:Name="ContentHost" Grid.Column="1" Margin="12,20,28,16" />
+                <ContentControl x:Name="ContentHost" Grid.Column="1" Margin="24,18,24,20" />
             </Grid>
         </Grid>
     </Border>

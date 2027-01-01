@@ -19,6 +19,9 @@ public sealed class TransferManager : IAsyncDisposable
 {
     private const string PauseMarker = "__paused__";
 
+    /// <summary>连续两个官方上传任务之间的间隔，等手机端释放上一轮 OShare 上传会话。</summary>
+    private static readonly TimeSpan OfficialUploadQueueGap = TimeSpan.FromMilliseconds(1200);
+
     private readonly LogService _log;
     private readonly SettingsService _settings;
     private readonly HttpClient _http;
@@ -32,7 +35,9 @@ public sealed class TransferManager : IAsyncDisposable
     {
         _log = log;
         _settings = settings;
-        _gate = new SemaphoreSlim(Math.Clamp(settings.Current.MaxConcurrentTransfers, 1, 8));
+        // 官方 OShare 文件队列按同一方向串行（asyncQueueMax=1）设计；
+        // 多文件并发时手机侧会话/状态会互相顶掉，这里固定只允许一个任务运行。
+        _gate = new SemaphoreSlim(1, 1);
 
         _http = new HttpClient
         {
@@ -498,6 +503,20 @@ public sealed class TransferManager : IAsyncDisposable
                 lock (_sync)
                 {
                     _cancellations.Remove(task.Id);
+                }
+
+                // 官方 OShare 上传每个任务都会起停一个本地服务端；连续任务之间留出间隔，
+                // 让手机侧先释放上一轮上传会话，再发下一个 serverstart，避免第二个文件等待回连超时。
+                if (task.UseOfficialTransfer && task.Direction == TransferDirection.Upload)
+                {
+                    try
+                    {
+                        await Task.Delay(OfficialUploadQueueGap).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // 忽略
+                    }
                 }
 
                 try

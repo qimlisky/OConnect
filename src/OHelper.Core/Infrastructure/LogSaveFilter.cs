@@ -11,7 +11,8 @@ namespace OHelper.Core.Infrastructure;
 /// <para>语义：① <see cref="Apply"/> 传 <c>null</c> → 全部保存；
 /// ② 传非空集合 → 只保存集合里的类型（大小写不敏感）的 Info；
 /// ③ 传空集合 → 一个类型的 Info 都不保存（默认，2026-11-28 起）；
-/// ④ **警告和错误永远保存** —— 免得用户为了省日志把真正要排障的证据一起关掉。</para>
+/// ④ **警告和错误永远保存** —— 免得用户为了省日志把真正要排障的证据一起关掉；
+/// ⑤ 集合里的类型即使全局日志级别是「警告和错误」或「只记错误」，也会额外记录 Info（见 <see cref="LogService.Write"/>）。</para>
 /// </summary>
 public sealed class LogSaveFilter
 {
@@ -23,6 +24,17 @@ public sealed class LogSaveFilter
 
     /// <summary>当前白名单（null = 全部），UI 回显用。</summary>
     public IReadOnlyCollection<string>? Enabled => _enabled;
+
+    /// <summary>
+    /// 这个类型是否在「按类别额外记录 Info」白名单里。
+    /// 与 <see cref="Allows"/> 不同：这里不包含 Health/Trust 等内置常开类型，
+    /// 供 <see cref="LogService.Write"/> 判断是否给选中的模块放行 Info 级别。
+    /// </summary>
+    public bool IsCategorySelected(string category)
+    {
+        var enabled = _enabled;
+        return enabled is null || enabled.Contains(category);
+    }
 
     /// <summary>
     /// 热路径判据：这个类型现在到底要不要保存。

@@ -15,7 +15,14 @@ Windows 的 HEIC 支持依赖商店里的 **HEIF 图像扩展**（底层还要 *
 | --- | --- | --- |
 | `libheif.dll` | 12.47 MB | **自包含**单文件，libheif 1.20.2：HEIC 用的 libde265、AVIF 用的 aom 都静态链进去了 |
 
-来源：NuGet 包 `LibHeif.Native.Runtime 1.20.2`（`runtimes\win-x64\native`）。
+版本：libheif 1.20.2
+
+来源：NuGet 包 `LibHeif.Native.Runtime 1.20.2`（`runtimes\win-x64\native`）：
+
+- 包地址：<https://www.nuget.org/packages/LibHeif.Native.Runtime/1.20.2>
+- 直接下载：<https://api.nuget.org/v3-flatcontainer/libheif.native.runtime/1.20.2/libheif.native.runtime.1.20.2.nupkg>
+- SHA-256：`fcd59e16e4a59871d811fe73b7bc0503f17ebe8f3de28ddd2f626172cdacd989`
+- 上游项目：<https://github.com/strukturag/libheif>
 
 依赖只剩系统组件（解析导入表确认）：`KERNEL32.dll` + `MSVCP140.dll` / `VCRUNTIME140.dll` /
 `VCRUNTIME140_1.dll` / UCRT，即 **VC++ 2015-2022 运行库**，Win10/11 一般随系统或随其它软件已装；

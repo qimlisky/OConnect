@@ -1,13 +1,14 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows.Media;
+using OHelper.Core.Infrastructure;
 
 namespace OHelper.Wpf.Themes;
 
 /// <summary>WPF 专用强调色。Core 的 settings.json 与 WinUI 共用，不往里面塞 WPF 字段。</summary>
 public static class AccentSettings
 {
-    private const string DefaultHex = "#2E7CF6";
+    private const string DefaultHex = "#3478F6";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -23,7 +24,7 @@ public static class AccentSettings
 
     public static IReadOnlyList<AccentPreset> Presets { get; } = new[]
     {
-        new AccentPreset("蓝", "#2E7CF6"),
+        new AccentPreset("蓝", "#3478F6"),
         new AccentPreset("橙", "#FF6A00"),
         new AccentPreset("绿", "#22A06B"),
         new AccentPreset("紫", "#8B5CF6"),
@@ -64,8 +65,7 @@ public static class AccentSettings
         Current = ToHex(color);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(
+            AtomicFile.WriteAllText(
                 FilePath,
                 JsonSerializer.Serialize(new State { AccentColor = Current }, JsonOptions));
         }

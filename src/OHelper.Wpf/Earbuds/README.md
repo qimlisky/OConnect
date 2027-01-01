@@ -36,8 +36,8 @@
 ## 许可
 
 Redmi / 小米耳机协议（RCSP 帧、SAFER+ 鉴权、`fd2d` RFCOMM、Config 0x1D/0x2F）
-移植自 **FallenLeeee / MiBudsController**，MIT License。许可原文与移植范围见
-`winui3APP/third_party/mibuds-controller/NOTICE.md`。
+移植自 **FallenLeeee / MiBudsController**，MIT License。来源与移植范围见仓库根 `NOTICE`，
+上游许可原文见 <https://github.com/FallenLeeee/MiBudsController>。
 
 
 

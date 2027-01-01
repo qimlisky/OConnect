@@ -7,6 +7,12 @@ namespace OHelper.Core.Infrastructure;
 public static class AtomicFile
 {
     public static void WriteAllText(string path, string contents)
+        => WriteBytesCore(path, new System.Text.UTF8Encoding(false).GetBytes(contents));
+
+    public static void WriteAllBytes(string path, byte[] contents)
+        => WriteBytesCore(path, contents);
+
+    private static void WriteBytesCore(string path, byte[] contents)
     {
         var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
@@ -17,10 +23,8 @@ public static class AtomicFile
         var tmp = path + ".tmp";
 
         using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false)))
         {
-            writer.Write(contents);
-            writer.Flush();
+            stream.Write(contents, 0, contents.Length);
             stream.Flush(flushToDisk: true);
         }
 

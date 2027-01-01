@@ -42,8 +42,11 @@ public sealed class AppSettings
     /// <summary>接收文件的默认保存目录。</summary>
     public string DownloadFolder { get; set; } = Infrastructure.AppPaths.DownloadDirectory;
 
-    /// <summary>同时进行的传输任务数。</summary>
-    public int MaxConcurrentTransfers { get; set; } = 3;
+    /// <summary>是否在资源管理器右键「发送到」菜单添加「OHelper 发送到手机」（默认关闭，需用户手动开启）。</summary>
+    public bool EnableSendToMenu { get; set; }
+
+    /// <summary>历史配置字段：传输已固定串行，只保留字段兼容旧 settings.json。</summary>
+    public int MaxConcurrentTransfers { get; set; } = 1;
 
     /// <summary>文件页「大小」列宽（像素）。名称列自适应吃剩余宽度，长名省略号截断。</summary>
     public double FilesSizeColumnWidth { get; set; } = 100;
@@ -236,6 +239,12 @@ public sealed class AppSettings
     /// </summary>
     public List<string>? LogSaveCategories { get; set; } = new();
 
+    /// <summary>
+    /// GitHub 更新镜像 / 加速站前缀（留空 = 直连 GitHub）。
+    /// 检查 update.json 和下载更新包时，会把 GitHub 原始地址拼在镜像前缀后。
+    /// </summary>
+    public string UpdateMirrorUrl { get; set; } = string.Empty;
+
     /// <summary>关闭前的主窗口尺寸，便于恢复。</summary>
     public int WindowWidth { get; set; } = 1180;
 
@@ -347,6 +356,7 @@ public sealed class AppSettings
         // 日志保存类型（2026-11-28）：null（老配置 / 手改 JSON）一律按「默认」处理 ——
         // 只保存警告和错误，Info 不落盘；要某个模块的 Info 由用户在设置页勾。
         LogSaveCategories ??= new();
+        UpdateMirrorUrl = (UpdateMirrorUrl ?? string.Empty).Trim();
 
         // 通知黑名单 / 白名单：老配置没有这些键 → 默认黑名单空表 = 全部通知；顺手去空、去重。
         NoticeFilterMode = string.Equals(NoticeFilterMode, NoticeFilterModes.Whitelist, StringComparison.OrdinalIgnoreCase)
@@ -372,7 +382,7 @@ public sealed class AppSettings
                 .ToList();
         }
 
-        MaxConcurrentTransfers = Math.Clamp(MaxConcurrentTransfers, 1, 8);
+        MaxConcurrentTransfers = 1;
 
         // 通知浮层背景不透明度：手改 JSON 写成 0 / 负数 / 超 1 都拉回合法区间，
         // 否则卡片会彻底看不见（#450）。

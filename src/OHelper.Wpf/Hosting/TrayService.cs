@@ -9,6 +9,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
+using OHelper.Core.Infrastructure;
 using OHelper.Wpf.Interop;
 using OHelper.Wpf.Shell;
 
@@ -204,8 +205,7 @@ public sealed class TrayService : IDisposable
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(TrayHintFile)!);
-            File.WriteAllText(
+            AtomicFile.WriteAllText(
                 TrayHintFile,
                 JsonSerializer.Serialize(new TrayHintState { TrayHideHintShown = true }));
             return true;
@@ -313,7 +313,7 @@ public sealed class TrayService : IDisposable
             var icoPath = Path.Combine(dir, key + ".ico");
             if (!File.Exists(icoPath))
             {
-                File.WriteAllBytes(icoPath, WrapPngAsIco(png));
+                AtomicFile.WriteAllBytes(icoPath, WrapPngAsIco(png));
             }
 
             handle = TrayNative.LoadImage(

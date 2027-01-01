@@ -316,7 +316,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
         Dispatcher.BeginInvoke(() =>
         {
             OnDownloadCompletedOpen(task);
-            OnUploadCompletedRefresh(task);
+            _ = OnUploadCompletedRefreshAsync(task);
         });
 
     /// <summary>
@@ -324,7 +324,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
     /// （AppHost 在手机侧还会把文件从「Download/OPPO 互联」搬到当前目录，需要等一下）。
     /// 列完再看一眼：如果名字没出现，就明说可能没搬成功，别让人对着旧列表猜。
     /// </summary>
-    private async void OnUploadCompletedRefresh(TransferTask task)
+    private async Task OnUploadCompletedRefreshAsync(TransferTask task)
     {
         if (task.Direction != TransferDirection.Upload || task.State != TransferState.Completed)
         {

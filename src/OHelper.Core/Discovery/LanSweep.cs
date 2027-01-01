@@ -116,8 +116,7 @@ public sealed class LanSweep
 
         try
         {
-            Directory.CreateDirectory(AppPaths.ConfigDirectory);
-            File.WriteAllLines(FilePath, list);
+            AtomicFile.WriteAllText(FilePath, string.Join(Environment.NewLine, list));
             _log?.Invoke($"记住对端地址 {normalized}（共 {list.Count} 条）");
         }
         catch (Exception ex)

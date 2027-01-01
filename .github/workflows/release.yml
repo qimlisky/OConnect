@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: '版本递增：patch=修 bug / minor=小版本（加功能） / major=大版本（不兼容）'
+        description: '版本递增：patch=小版本（修 bug） / minor=中版本（加功能） / major=大版本（不兼容）'
         required: true
         default: patch
         type: choice
@@ -31,13 +31,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: 确认从 main 分支发布
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if ($env:REF_NAME -ne 'main') {
+            throw "Release 只能从 main 分支触发，当前分支：$env:REF_NAME"
+          }
+
       - name: 计算新版本号
         id: ver
         shell: pwsh
         env:
           BUMP: ${{ inputs.bump }}
         run: |
+          $ErrorActionPreference = 'Stop'
           git fetch --tags --force
+          if ($LASTEXITCODE -ne 0) { throw "拉取标签失败（exit=$LASTEXITCODE）" }
           $latestTag = git tag --list 'v*' --sort=-v:refname | Select-Object -First 1
           if ($latestTag) {
             $parts = $latestTag.TrimStart('v').Split('.')
@@ -98,9 +109,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'third_party/libheif/win-x64' | Out-Null
           Copy-Item (Join-Path $tmp 'libheif/runtimes/win-x64/native/libheif.dll') 'third_party/libheif/win-x64/libheif.dll'
 
-          # FFmpeg 8.1（FFmpeg-Builds 固定日期标签 autobuild-2026-12-30-12-43，gpl-shared 构建）
+          # FFmpeg 8.1.4-1.0（OHelper-FFmpeg 自建 LGPL 精简共享库）
           $ffZip = Join-Path $tmp 'ffmpeg.zip'
-          Get-Checked 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-n8.1.4-54-gc9f829d653-win64-gpl-shared-8.1.zip' $ffZip 'e67fddd7208080ca01de64b7b7f483b1ed501ba12f8642bbf77f73f1487bfec8'
+          Get-Checked 'https://github.com/qimlisky/OHelper-FFmpeg/releases/download/v8.1.4-1.0/ffmpeg-8.1.4-1.0-win64-lgpl-shared.zip' $ffZip '2291964d2582a27193730da3255919acd4497e82b15697600f545a90b5768c18'
           Expand-Archive -Path $ffZip -DestinationPath (Join-Path $tmp 'ffmpeg') -Force
           $avcodec = Get-ChildItem (Join-Path $tmp 'ffmpeg') -Recurse -Filter 'avcodec-62.dll' | Select-Object -First 1
           if (-not $avcodec) { throw 'FFmpeg 压缩包里没找到 avcodec-62.dll' }
@@ -124,7 +135,9 @@ jobs:
       - name: 发布（Release x64，框架依赖）
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           dotnet publish .\src\OHelper.Wpf\OHelper.Wpf.csproj -c Release -r win-x64 --self-contained false -o dist\OHelper
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败（exit=$LASTEXITCODE）" }
 
       - name: 生成完整包与文件清单
         shell: pwsh
@@ -263,13 +276,20 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ steps.ver.outputs.tag }}'
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add Directory.Build.props
-          git commit -m "chore(release): ${{ steps.ver.outputs.tag }}"
-          git tag "${{ steps.ver.outputs.tag }}"
+          if ($LASTEXITCODE -ne 0) { throw "暂存 Directory.Build.props 失败（exit=$LASTEXITCODE）" }
+          git commit -m "chore(release): $tag"
+          if ($LASTEXITCODE -ne 0) { throw "提交版本号失败（exit=$LASTEXITCODE）" }
+          git tag $tag
+          if ($LASTEXITCODE -ne 0) { throw "创建标签失败：$tag（exit=$LASTEXITCODE）" }
           git push origin "HEAD:refs/heads/$env:REF_NAME"
-          git push origin "${{ steps.ver.outputs.tag }}"
+          if ($LASTEXITCODE -ne 0) { throw "推送版本提交失败（exit=$LASTEXITCODE）" }
+          git push origin $tag
+          if ($LASTEXITCODE -ne 0) { throw "推送标签失败：$tag（exit=$LASTEXITCODE）" }
 
       - name: 创建 GitHub Release
         shell: pwsh
@@ -295,3 +315,51 @@ jobs:
             & gh release create $tag $full $manifest $update --title "OHelper $tag" --notes-file $notes
           }
           if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败（exit=$LASTEXITCODE）" }
+
+      - name: 清空已发布的更新日志
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $notes = 'docs/更新日志.md'
+          if (-not (Test-Path $notes)) { exit 0 }
+
+          [IO.File]::WriteAllText($notes, '')
+          git add -- $notes
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host '更新日志已经是空的，无需提交。'
+            exit 0
+          }
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'docs: 清空已发布版本的更新日志'
+          if ($LASTEXITCODE -ne 0) { throw "提交清空后的更新日志失败（exit=$LASTEXITCODE）" }
+          git push origin "HEAD:refs/heads/$env:REF_NAME"
+          if ($LASTEXITCODE -ne 0) { throw "推送清空后的更新日志失败（exit=$LASTEXITCODE）" }
+
+      - name: 合并 main 回 develop
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:REF_NAME -ne 'main') {
+            Write-Host "触发分支为 $env:REF_NAME，不是 main，跳过合并回 develop。"
+            exit 0
+          }
+          git fetch origin main develop
+          if ($LASTEXITCODE -ne 0) { throw "拉取 main/develop 失败（exit=$LASTEXITCODE）" }
+          git checkout -B develop origin/develop
+          if ($LASTEXITCODE -ne 0) { throw "切换到 develop 失败（exit=$LASTEXITCODE）" }
+          git merge --no-edit origin/main
+          if ($LASTEXITCODE -ne 0) {
+            git merge --abort
+            throw '将 main 合并回 develop 发生冲突，请手动处理。'
+          }
+          git push origin develop
+          if ($LASTEXITCODE -ne 0) { throw "推送 develop 失败（exit=$LASTEXITCODE）" }

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- 除投屏媒体面用的 SIPSorcery（见下方 ItemGroup）外不引入 NuGet 包，
+    <!-- 只引入下方 ItemGroup 列出的 3 个 NuGet 包（SIPSorcery / Concentus / ProtectedData），
          其余实现只依赖 BCL，便于离线构建与常量内存占用 -->
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>

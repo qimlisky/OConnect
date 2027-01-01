@@ -30,6 +30,7 @@ public sealed class CastSessionHost : IDisposable
     private readonly object _frameGate = new();
     private byte[]? _pendingFrame;
     private byte[]? _spareFrame;      // UI 画完交回的缓冲，下一帧直接复用，避免每帧 8MB 新分配
+    private CastHwFrame? _pendingHwFrame;
     private int _pendingWidth;
     private int _pendingHeight;
 
@@ -141,7 +142,8 @@ public sealed class CastSessionHost : IDisposable
                     OnFrame,
                     message => _log.Info("Cast", message),
                     OnTouchPadding,
-                    message => _log.Warn("Cast", message))
+                    message => _log.Warn("Cast", message),
+                    OnHwFrame)
                 {
                     // 解码积压到上限时解码器会整段清空并等关键帧，这里给它一个「催手机补 IDR」的出口。
                     RequestKeyFrame = () => _odmf.RequestKeyFrame(),
@@ -354,12 +356,62 @@ public sealed class CastSessionHost : IDisposable
 
             Buffer.BlockCopy(bgra, 0, target, 0, frameBytes);
 
+            // 软解帧覆盖掉排队中的硬解帧（通常发生在硬解运行中失效、刚回退到软解时）。
+            var hadPending = _pendingFrame is not null || _pendingHwFrame is not null;
+            if (_pendingHwFrame is not null)
+            {
+                _pendingHwFrame.Dispose();
+                _pendingHwFrame = null;
+            }
+
             // 队列里还没有待画的帧才投递；已经有一帧在排队就直接覆盖它，
             // UI 线程永远只面对“最新一帧”，不会积压。
-            post = _pendingFrame is null;
+            post = !hadPending;
             _pendingFrame = target;
             _pendingWidth = width;
             _pendingHeight = height;
+        }
+
+        if (post)
+        {
+            Volatile.Write(ref _lastPostTicks, Stopwatch.GetTimestamp());
+            _dispatcher.BeginInvoke(new Action(PumpFrame));
+        }
+    }
+
+    /// <summary>
+    /// 解码线程回调：D3D11VA 硬解帧交给 UI 线程用 D3DImage 上屏。
+    /// 和软解一样只保留最新一帧，排队的旧硬解帧直接释放掉纹理引用。
+    /// </summary>
+    private void OnHwFrame(CastHwFrame hwFrame)
+    {
+        if (_disposed || _windowClosedByUser)
+        {
+            hwFrame.Dispose();
+            return;
+        }
+
+        Interlocked.Exchange(ref _lastFrameTicksUtc, DateTime.UtcNow.Ticks);
+        if (_minimized)
+        {
+            hwFrame.Dispose();
+            return;
+        }
+
+        var post = false;
+        lock (_frameGate)
+        {
+            if (_disposed || _windowClosedByUser)
+            {
+                hwFrame.Dispose();
+                return;
+            }
+
+            var hadPending = _pendingFrame is not null || _pendingHwFrame is not null;
+            _pendingFrame = null;
+            _pendingHwFrame?.Dispose();
+            _pendingHwFrame = hwFrame;
+            post = !hadPending;
         }
 
         if (post)
@@ -383,7 +435,7 @@ public sealed class CastSessionHost : IDisposable
             return false;
         }
 
-        if (Volatile.Read(ref _pendingFrame) is null)
+        if (Volatile.Read(ref _pendingFrame) is null && Volatile.Read(ref _pendingHwFrame) is null)
         {
             return true;    // UI 已经把上一帧画走了，正常出帧
         }
@@ -406,38 +458,61 @@ public sealed class CastSessionHost : IDisposable
         }
 
         byte[]? frame;
+        CastHwFrame? hwFrame;
         int width;
         int height;
         lock (_frameGate)
         {
             frame = _pendingFrame;
             _pendingFrame = null;
+            hwFrame = _pendingHwFrame;
+            _pendingHwFrame = null;
             width = _pendingWidth;
             height = _pendingHeight;
         }
 
-        if (frame is null || _disposed || _windowClosedByUser)
+        if ((frame is null && hwFrame is null) || _disposed || _windowClosedByUser)
         {
+            hwFrame?.Dispose();
             return;
         }
 
         try
         {
-            var window = EnsureWindow(width, height);
-
-            // 最小化时看不见，8MB 的 WritePixels 纯白烧：这一帧直接丢掉（缓冲照旧还回池里），
-            // 恢复窗口后画最新一帧即可。
-            if (window is null || window.WindowState != WindowState.Minimized)
+            if (hwFrame is not null)
             {
-                window?.SetFrame(frame, width, height);
+                var window = EnsureWindow(hwFrame.OutWidth, hwFrame.OutHeight);
+                if (window is null || window.WindowState == WindowState.Minimized || !window.IsLoaded)
+                {
+                    // 刚 Show() 的窗口 Loaded 事件还没走完时先丢这一帧，等下一次回调再上硬解画面。
+                    hwFrame.Dispose();
+                }
+                else
+                {
+                    window.SetHwFrame(hwFrame);
+                }
+
+                frame = null;
+            }
+            else if (frame is not null)
+            {
+                var window = EnsureWindow(width, height);
+
+                // 最小化时看不见，8MB 的 WritePixels 纯白烧：这一帧直接丢掉（缓冲照旧还回池里），
+                // 恢复窗口后画最新一帧即可。
+                if (window is null || window.WindowState != WindowState.Minimized)
+                {
+                    window?.SetFrame(frame, width, height);
+                }
             }
         }
         catch (Exception ex)
         {
-            _log.Exception("Cast", ex, "投屏帧上屏失败");
+            hwFrame?.Dispose();
+            _log.Exception("Cast", ex, hwFrame is null ? "投屏帧上屏失败" : "硬解投屏帧上屏失败");
         }
 
-        // 上屏耗时（WritePixels 的 8MB 拷贝 + 触发重绘）也要进计量：
+        // 上屏耗时（WritePixels 的 8MB 拷贝 / D3DImage 提交 + 触发重绘）也要进计量：
         // 它超过 16.6ms 就说明 UI 线程自己就是瓶颈，而不是网络或解码。
         var drawTicks = Stopwatch.GetTimestamp() - stamp;
         Interlocked.Add(ref _drawTicks, drawTicks);
@@ -454,12 +529,12 @@ public sealed class CastSessionHost : IDisposable
             // 把这帧缓冲还回池里，下一帧直接覆盖，不再新分配。
             // 但窗口已关/投屏会话已收尾时不要再塞回 _spareFrame：否则收尾路径刚清空，
             // 这里又留一份 8~20MB 的 BGRA 缓冲在宿主里，直到下次投屏或退出才释放。
-            if (!_disposed && !_windowClosedByUser && _window is not null && _spareFrame is null)
+            if (frame is not null && !_disposed && !_windowClosedByUser && _window is not null && _spareFrame is null)
             {
                 _spareFrame = frame;
             }
 
-            repost = _pendingFrame is not null && !_disposed && !_windowClosedByUser;
+            repost = (_pendingFrame is not null || _pendingHwFrame is not null) && !_disposed && !_windowClosedByUser;
         }
 
         if (repost)
@@ -669,6 +744,8 @@ public sealed class CastSessionHost : IDisposable
         {
             // 丢掉排队中的整帧，别在收尾阶段还留一份 8 MB 的缓冲。
             _pendingFrame = null;
+            _pendingHwFrame?.Dispose();
+            _pendingHwFrame = null;
             _spareFrame = null;
         }
 
@@ -773,6 +850,8 @@ public sealed class CastSessionHost : IDisposable
         lock (_frameGate)
         {
             _pendingFrame = null;
+            _pendingHwFrame?.Dispose();
+            _pendingHwFrame = null;
             _spareFrame = null;
         }
 
@@ -821,6 +900,8 @@ public sealed class CastSessionHost : IDisposable
             lock (_frameGate)
             {
                 _pendingFrame = null;
+                _pendingHwFrame?.Dispose();
+                _pendingHwFrame = null;
                 _spareFrame = null;
             }
 
@@ -890,6 +971,8 @@ public sealed class CastSessionHost : IDisposable
         lock (_frameGate)
         {
             _pendingFrame = null;
+            _pendingHwFrame?.Dispose();
+            _pendingHwFrame = null;
             _spareFrame = null;
         }
 

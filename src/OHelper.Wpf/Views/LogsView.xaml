@@ -46,6 +46,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <TextBlock Grid.Column="0" Text="级别" VerticalAlignment="Center" Margin="0,0,8,0" />
@@ -76,6 +77,11 @@
                               Content="只看程序" ToolTip="只显示 Health / Crash 两类：卡顿、慢动作、异常、崩溃"
                               IsChecked="False" Click="OnOnlyProgramChanged" Margin="0,0,6,0" />
                 <Button Grid.Column="8" Style="{StaticResource GhostButton}" Height="26" Padding="8,0"
+                        Content="日志设置"
+                        Click="OnOpenLogSettings"
+                        Margin="0,0,6,0"
+                        ToolTip="前往 设置 → 数据与日志，调整日志级别、保存类别和存储位置" />
+                <Button Grid.Column="9" Style="{StaticResource GhostButton}" Height="26" Padding="8,0"
                         Content="导出诊断"
                         Click="OnExport"
                         ToolTip="把最近的日志打包到桌面，出问题直接发这个文件" />

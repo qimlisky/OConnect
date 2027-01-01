@@ -539,11 +539,21 @@ public partial class QuickPanelWindow : Window
         SetDot(DotClip, settings.EnableClipboardSync);
         SetDot(DotNotice, settings.EnableNotificationSync);
 
-        // 宫格里的剪贴板：开 = 强调色 +「开」，关 = 灰色 +「关」。
-        ClipTileText.Text = settings.EnableClipboardSync ? "剪贴板 开" : "剪贴板 关";
-        ClipTileText.Foreground = settings.EnableClipboardSync
+        // 宫格里的剪贴板：开 = 圆底强调色填充 + 白色图标 +「开」；关 = 白底灰边 +「关」。
+        var clipOn = settings.EnableClipboardSync;
+        ClipTileText.Text = clipOn ? "剪贴板 开" : "剪贴板 关";
+        ClipTileText.Foreground = clipOn
             ? (Brush)FindResource("AccentBrush")
             : (Brush)FindResource("TextSecondaryBrush");
+        ClipTileIcon.Foreground = clipOn
+            ? (Brush)FindResource("TextOnAccentBrush")
+            : (Brush)FindResource("TextSecondaryBrush");
+        ClipTileCircle.Background = clipOn
+            ? (Brush)FindResource("AccentBrush")
+            : (Brush)FindResource("CardBrush");
+        ClipTileCircle.BorderBrush = clipOn
+            ? (Brush)FindResource("AccentBrush")
+            : (Brush)FindResource("CardStrokeBrush");
     }
 
     private void SetDot(System.Windows.Controls.Border dot, bool on)
