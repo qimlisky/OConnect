@@ -61,7 +61,7 @@ dotnet build .\OHelper.Wpf.sln -c Debug
 
 **原生依赖要先就位**（不进版本库，见 `.gitignore`）：
 
-- `third_party\ffmpeg\bin\x64\*.dll`（约 132 MB）—— 投屏用，说明见 [`third_party/ffmpeg/NOTICE.md`](third_party/ffmpeg/NOTICE.md)
+- `third_party\ffmpeg\bin\x64\*.dll`（约 4.7 MB）—— 投屏用，说明见 [`third_party/ffmpeg/NOTICE.md`](third_party/ffmpeg/NOTICE.md)
 - `third_party\libheif\win-x64\libheif.dll`（约 12 MB）—— HEIC / HEIF / AVIF 预览用，说明见 [`third_party/libheif/NOTICE.md`](third_party/libheif/NOTICE.md)
 
 **构建不会报错，但运行时会报「加载失败」**。恢复办法见

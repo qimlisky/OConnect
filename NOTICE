@@ -47,11 +47,10 @@ Copyright (C) 2026 qimlisky
   未修改、动态加载，声明见 third_party/libheif/NOTICE.md。
   来源：https://www.nuget.org/packages/LibHeif.Native.Runtime/1.20.2
   上游：https://github.com/strukturag/libheif
-- third_party/ffmpeg/：FFmpeg n8.1.4-54-gc9f829d653-20261230（FFmpeg 8.1，
-  FFmpeg-Builds 的 win64-gpl-shared 构建），未修改、动态加载，声明见
-  third_party/ffmpeg/NOTICE.md。
-  发布页：https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-30-12-43
-  下载地址：https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-n8.1.4-54-gc9f829d653-win64-gpl-shared-8.1.zip
+- third_party/ffmpeg/：FFmpeg 8.1.4（OHelper-FFmpeg 自建 LGPL 精简共享库，
+  包版本 8.1.4-1.0），未修改、动态加载，声明见 third_party/ffmpeg/NOTICE.md。
+  发布页：https://github.com/qimlisky/OHelper-FFmpeg/releases/tag/v8.1.4-1.0
+  下载地址：https://github.com/qimlisky/OHelper-FFmpeg/releases/download/v8.1.4-1.0/ffmpeg-8.1.4-1.0-win64-lgpl-shared.zip
 
 4. NuGet 依赖
 ------------------------------------------------------------------------
