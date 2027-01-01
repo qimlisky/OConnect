@@ -64,8 +64,29 @@ public partial class SettingsView : UserControl
     /// <summary>左侧快捷目录：按章节标题直接滚到对应设置卡片。</summary>
     private void OnJumpToSection(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: string sectionName })
+        if (sender is FrameworkElement { Tag: string sectionName })
         {
+            JumpToSection(sectionName);
+        }
+    }
+
+    /// <summary>
+    /// 跳到指定设置卡片。供左侧目录和外部页面（日志页的「日志设置」）共用；
+    /// 设置页刚创建、尚未完成 Loaded 时先挂一次 Loaded，等布局完成后再滚动。
+    /// </summary>
+    public void JumpToSection(string sectionName)
+    {
+        if (!IsLoaded)
+        {
+            void OnLoadedOnce(object sender, RoutedEventArgs e)
+            {
+                Loaded -= OnLoadedOnce;
+                // 等这一轮布局/渲染结束再滚动，避免偏移量被首次布局重置。
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle,
+                    new Action(() => JumpToSection(sectionName)));
+            }
+
+            Loaded += OnLoadedOnce;
             return;
         }
 

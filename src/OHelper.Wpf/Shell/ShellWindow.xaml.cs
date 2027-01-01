@@ -226,6 +226,13 @@ public partial class ShellWindow : Window
         _notificationsView?.ShowSettingsPanel();
     }
 
+    /// <summary>从日志页跳到设置页，并直接定位到「数据与日志」卡片。</summary>
+    public void NavigateToDataLogSettings()
+    {
+        NavigateTo("settings");
+        _settingsView?.JumpToSection("SectionData");
+    }
+
     /// <summary>托盘/面板的统一入口：先让主窗口回到前台，再切分页。</summary>
     public void ShowMain()
     {

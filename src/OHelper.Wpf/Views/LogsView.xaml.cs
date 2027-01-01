@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using OHelper.Core.Infrastructure;
 using OHelper.Wpf.Hosting;
+using OHelper.Wpf.Shell;
 
 namespace OHelper.Wpf.Views;
 
@@ -285,6 +286,14 @@ public partial class LogsView : UserControl, INotifyPropertyChanged
         catch (Exception ex)
         {
             _log.Exception("Logs", ex, "打开日志文件失败");
+        }
+    }
+
+    private void OnOpenLogSettings(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is ShellWindow shell)
+        {
+            shell.NavigateToDataLogSettings();
         }
     }
 
