@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using OHelper.Core.Infrastructure;
+using OHelper.Core.Updates;
 using OHelper.Wpf.Hosting;
 using OHelper.Wpf.Shell;
 using OHelper.Wpf.Themes;
@@ -160,6 +161,15 @@ public partial class App : Application
             return;
         }
 
+        // 上次更新若留下待确认标记：第一次启动记录尝试次数，连续启动失败则启动回滚脚本并退出。
+        if (UpdateService.TryHandlePendingUpdateOnStartup())
+        {
+            _singleInstance?.Dispose();
+            _singleInstance = null;
+            Shutdown(0);
+            return;
+        }
+
         // Core 服务先装配（这一步只建对象，不起监听），再把界面拉起来。
         // 启动阶段的异常不会走 DispatcherUnhandledException，必须自己兜住，
         // 否则配置损坏/原生库缺失会表现成“双击没反应”。
@@ -234,6 +244,16 @@ public partial class App : Application
         // 真正的 Windows Toast 通道：注册成功就替代托盘气泡（Win11 也能进通知中心）；
         // 注册失败则保留上面的托盘气泡 / 自绘浮层兜底。
         WindowsToastNotice.Register(line => _host.Log.Info("Notice", line));
+
+        // 更新健康检查：壳窗口、托盘与通知通道就绪后，在 UI 空闲时确认本次更新启动成功，
+        // 删除 pending-update 标记并清理回滚备份；在此之前退出或超时由更新脚本自动还原。
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (_host is not null)
+            {
+                UpdateService.ConfirmStartupHealthy(_host.Log);
+            }
+        }));
 
         // 监听类服务等首帧出来再起，避免启动卡一下。
         // 单个监听起不来（端口被占、权限不足）只影响对应功能，不能让整个程序起不来。
