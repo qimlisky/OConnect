@@ -1,8 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Sockets;
-using System.Text;
-using System.Text.Json;
 using OHelper.Core.Discovery;
 using OHelper.Core.Infrastructure;
 using OHelper.Core.Models;
@@ -11,25 +8,16 @@ using OHelper.Core.Net;
 namespace OHelper.Core.Devices;
 
 /// <summary>
-/// 设备发现总控。四条通路并行，谁先发现算谁的：
-///   1. mDNS（原版主通道，`_http._tcp` 等标准服务类型）
-///   2. SSDP/UPnP（辅助）
-///   3. OHelper 自带 UDP 广播（本重写版的点对点发现端口，PC<->PC 立即可用）
+/// 设备发现总控。几条通路并行，谁先发现算谁的：
+///   1. SCP（OPPO SDP 组播，手机主通道）
+///   2. mDNS（辅助）
+///   3. SSDP/UPnP（辅助）
 ///   4. adb（USB 已连接设备，只要求手机开了 USB 调试）
 ///
 /// 所有逻辑都在局域网内完成，**不访问任何云服务**。
 /// </summary>
 public sealed class DeviceDiscoveryService : IAsyncDisposable
 {
-    /// <summary>OHelper 广播端口（UDP）。</summary>
-    public const int BeaconPort = 47821;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-    };
-
     private static readonly string[] RelevantHints =
     {
         "oplus", "oppo", "o+", "oneplus", "realme", "devicespace", "oshare", "ocolink", "ohelper",
@@ -38,10 +26,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     private readonly LogService _log;
     private readonly SettingsService _settings;
     private readonly DeviceStore _store;
-    private readonly LanLinkService _lan;
     private readonly AdbService _adb;
-
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _lastBeaconReply = new();
 
     /// <summary>同一台设备 5 分钟内只提一次 Info，避免扫网段时日志被同一台机器刷满。</summary>
     private readonly ConcurrentDictionary<string, DateTimeOffset> _scpLogged = new();
@@ -232,13 +217,8 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     private MdnsListener? _mdns;
     private SsdpListener? _ssdp;
     private ScpDiscovery? _scp;
-    private UdpClient? _beaconClient;
-
-    /// <summary>广播发送用的长生命周期 socket（不再每次广播 new 一个）。</summary>
-    private UdpClient? _beaconSender;
 
     private CancellationTokenSource? _cts;
-    private Task? _beaconLoop;
     private Task? _healthLoop;
 
     /// <summary>跨网段主动发现（组播在 NAT 下不通时的兜底，见 <see cref="LanSweep"/>）。</summary>
@@ -252,13 +232,11 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         LogService log,
         SettingsService settings,
         DeviceStore store,
-        LanLinkService lan,
         AdbService adb)
     {
         _log = log;
         _settings = settings;
         _store = store;
-        _lan = lan;
         _adb = adb;
         _peerAccount = new AccountDigestCache(log);
     }
@@ -273,8 +251,6 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
 
     /// <summary>见过的 mDNS 服务类型（诊断用）。</summary>
     public ConcurrentDictionary<string, int> SeenServiceTypes { get; } = new();
-
-    public int BeaconCount { get; private set; }
 
     public int MdnsCount { get; private set; }
 
@@ -305,15 +281,13 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         StartMdns();
         StartSsdp();
         StartScp();
-        StartBeacon(_cts.Token);
 
-        _beaconLoop = Task.Run(() => BeaconLoopAsync(_cts.Token));
         _healthLoop = Task.Run(() => HealthLoopAsync(_cts.Token));
         _sweep = new LanSweep(message => _log.Debug("Sweep", message));
         _sweepLoop = Task.Run(() => SweepLoopAsync(_cts.Token));
 
         StatusChanged?.Invoke(this, "正在搜索附近设备…");
-        _log.Debug("Discovery", $"已开始设备发现（mDNS / SSDP / UDP {BeaconPort} / adb）");
+        _log.Debug("Discovery", "已开始设备发现（mDNS / SSDP / SDP / adb）");
 
         _ = RefreshAsync();
     }
@@ -343,29 +317,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _scp?.Dispose();
         _scp = null;
 
-        try
-        {
-            _beaconClient?.Dispose();
-        }
-        catch
-        {
-            // 忽略
-        }
-
-        _beaconClient = null;
-
-        try
-        {
-            _beaconSender?.Dispose();
-        }
-        catch
-        {
-            // 忽略
-        }
-
-        _beaconSender = null;
-
-        foreach (var task in new[] { _beaconLoop, _healthLoop, _sweepLoop })
+        foreach (var task in new[] { _healthLoop, _sweepLoop })
         {
             if (task is null)
             {
@@ -384,7 +336,6 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
 
         _cts?.Dispose();
         _cts = null;
-        _beaconLoop = null;
         _healthLoop = null;
         _sweepLoop = null;
         _sweep = null;
@@ -393,11 +344,10 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _log.Debug("Discovery", "设备发现已停止");
     }
 
-    /// <summary>手动刷新：adb 扫描 + 探测已知设备 + 立刻广播一次。</summary>
+    /// <summary>手动刷新：重新扫描 adb。</summary>
     public async Task RefreshAsync()
     {
         await ScanAdbAsync().ConfigureAwait(false);
-        SendBeacon("oclink-hello");
     }
 
     private void StartMdns()
@@ -1063,10 +1013,10 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _nextConnectAt[address] = DateTimeOffset.Now.AddSeconds(delaySec);
     }
 
-    /// <summary>OnetChannel 主动拨号 12s 无任何帧（interact hello 等不到 accept）时的回调。</summary>
+    /// <summary>OnetChannel 主动拨号 23s 无任何帧（interact hello 等不到 accept）时的回调。</summary>
     public void OnActiveDialTimeout(string address)
     {
-        NoteDialFailed(address, OnetChannel.DefaultPort, "12s 无 accept");
+        NoteDialFailed(address, OnetChannel.DefaultPort, "23s 无 accept");
     }
 
     /// <summary>OnetChannel 收到对端明确拒绝（accept connection conflict / reject）时的回调：压 60s 不拨。</summary>
@@ -1215,182 +1165,6 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         : value.Length <= 60 ? value
         : value[..60] + "…";
 
-    private void StartBeacon(CancellationToken ct)
-    {
-        try
-        {
-            _beaconClient = new UdpClient
-            {
-                EnableBroadcast = true,
-            };
-            _beaconClient.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-            _beaconClient.Client.Bind(new IPEndPoint(IPAddress.Any, BeaconPort));
-
-            _ = Task.Run(() => BeaconReceiveLoopAsync(ct), ct);
-            _log.Debug("Discovery", $"OHelper 广播已监听 UDP {BeaconPort}");
-        }
-        catch (Exception ex)
-        {
-            _log.Exception("Discovery", ex, $"UDP {BeaconPort} 监听失败（可能被其它进程占用）");
-        }
-    }
-
-    private async Task BeaconReceiveLoopAsync(CancellationToken ct)
-    {
-        var client = _beaconClient;
-        if (client is null)
-        {
-            return;
-        }
-
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                var received = await client.ReceiveAsync(ct).ConfigureAwait(false);
-                var json = Encoding.UTF8.GetString(received.Buffer);
-                using var doc = JsonDocument.Parse(json);
-                var root = doc.RootElement;
-
-                var type = root.TryGetProperty("t", out var t) ? t.GetString() : null;
-                var remotePort = root.TryGetProperty("port", out var p) && p.TryGetInt32(out var portValue) ? portValue : 0;
-                var remoteId = root.TryGetProperty("id", out var id) ? id.GetString() : null;
-                var remoteName = root.TryGetProperty("name", out var n) ? n.GetString() : null;
-
-                // 忽略自己发的广播
-                if (string.Equals(remoteId, _settings.Current.InstanceId, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var address = received.RemoteEndPoint.Address.MapToIPv4().ToString();
-
-                if (type == "oclink-hello")
-                {
-                    BeaconCount++;
-                    var device = new DeviceInfo
-                    {
-                        Id = string.IsNullOrEmpty(remoteId) ? $"beacon-{address}" : remoteId!,
-                        Name = string.IsNullOrWhiteSpace(remoteName) ? address : remoteName!,
-                        Address = address,
-                        Port = remotePort,
-                        Channel = DeviceChannel.Beacon,
-                        State = DeviceState.Online,
-                        LastSeen = DateTimeOffset.Now,
-                    };
-
-                    Register(device);
-
-                    // 互相认识一下：回一个 hello-re，让对端也把我们列出来
-                    var key = address + remotePort;
-                    var now = DateTimeOffset.Now;
-                    if (!_lastBeaconReply.TryGetValue(key, out var last) || now - last > TimeSpan.FromSeconds(10))
-                    {
-                        _lastBeaconReply[key] = now;
-                        SendBeacon("oclink-hello-re");
-                    }
-                }
-                else if (type == "oclink-hello-re" && remotePort > 0)
-                {
-                    var device = new DeviceInfo
-                    {
-                        Id = string.IsNullOrEmpty(remoteId) ? $"beacon-{address}" : remoteId!,
-                        Name = string.IsNullOrWhiteSpace(remoteName) ? address : remoteName!,
-                        Address = address,
-                        Port = remotePort,
-                        Channel = DeviceChannel.Beacon,
-                        State = DeviceState.Online,
-                        LastSeen = DateTimeOffset.Now,
-                    };
-
-                    Register(device);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (ObjectDisposedException)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _log.Debug("Discovery", $"广播接收异常：{ex.GetType().Name}");
-                await Task.Delay(500, ct).ConfigureAwait(false);
-            }
-        }
-    }
-
-    private async Task BeaconLoopAsync(CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                SendBeacon("oclink-hello");
-
-                // 空转降频：一台设备都没见过时 30 秒一次就够（5 秒一次的广播纯属耗电）。
-                // 一旦有了历史设备就回到 5 秒，保证手机侧列表刷新及时。
-                var idle = _store.All.Count == 0;
-                await Task.Delay(TimeSpan.FromSeconds(idle ? 30 : 5), ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _log.Debug("Discovery", $"广播发送异常：{ex.GetType().Name}");
-                await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
-            }
-        }
-    }
-
-    private void SendBeacon(string type)
-    {
-        try
-        {
-            // 复用同一个 UdpClient：以前每次广播都 new 一个（每 5 秒一次句柄创建/销毁）
-            var sender = _beaconSender;
-            if (sender is null)
-            {
-                sender = new UdpClient { EnableBroadcast = true };
-                _beaconSender = sender;
-            }
-
-            var payload = JsonSerializer.Serialize(new
-            {
-                t = type,
-                id = _settings.Current.InstanceId,
-                name = _settings.Current.DeviceName,
-                port = _lan.IsRunning ? _lan.Port : _settings.Current.LanPort,
-                model = "Windows PC",
-                os = Environment.OSVersion.VersionString,
-                at = DateTimeOffset.Now,
-            }, JsonOptions);
-
-            var bytes = Encoding.UTF8.GetBytes(payload);
-            var endpoint = new IPEndPoint(IPAddress.Broadcast, BeaconPort);
-            sender.Send(bytes, bytes.Length, endpoint);
-        }
-        catch (Exception ex)
-        {
-            _log.Debug("Discovery", $"发送广播失败：{ex.GetType().Name}");
-
-            try
-            {
-                _beaconSender?.Dispose();
-            }
-            catch
-            {
-                // 忽略
-            }
-
-            _beaconSender = null;
-        }
-    }
-
     private async Task HealthLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -1407,46 +1181,20 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                         continue;
                     }
 
-                    // [*] SDP 发现的手机**不能**走 HTTP 心跳：手机上根本没有我们的
-                    //   OHelper 局域网服务（47600），拿 HTTP 去探必然失败，旧逻辑会把一台
-                    //   明明在线的手机一路标成「离线」。它的在线状态由 SDP 探测刷新 LastSeen：
-                    //   扫网段那一轮 ProbePeerAsync 成功一次就 Update 一次，超过 90s 没刷新才算掉线。
-                    if (string.Equals(device.ServiceType, "scp.device", StringComparison.OrdinalIgnoreCase))
+                    // 在线状态靠各发现通路刷新 LastSeen（SDP 探测 / 手机广播 / 手动添加）；
+                    // 超过 90s 没刷新且未连接的标记为离线（USB 等 Port=0 的设备不在此列）。
+                    if (device.State == DeviceState.Connected
+                        || DateTimeOffset.Now - device.LastSeen <= TimeSpan.FromSeconds(90))
                     {
-                        if (device.State != DeviceState.Connected
-                            && DateTimeOffset.Now - device.LastSeen > TimeSpan.FromSeconds(90))
-                        {
-                            var stale = device;
-                            UiThread.Post(() =>
-                            {
-                                if (stale.State != DeviceState.Connected)
-                                {
-                                    stale.State = DeviceState.Offline;
-                                }
-                            });
-                        }
-
                         continue;
                     }
 
-                    var info = await _lan.ProbeAsync(device.BaseUrl, ct).ConfigureAwait(false);
-                    if (info is null)
-                    {
-                        if (device.State != DeviceState.Connected)
-                        {
-                            UiThread.Post(() => device.State = DeviceState.Offline);
-                        }
-
-                        continue;
-                    }
-
+                    var stale = device;
                     UiThread.Post(() =>
                     {
-                        device.State = device.State == DeviceState.Connected ? DeviceState.Connected : DeviceState.Online;
-                        device.LastSeen = DateTimeOffset.Now;
-                        if (string.IsNullOrWhiteSpace(device.Name))
+                        if (stale.State != DeviceState.Connected)
                         {
-                            device.Name = info.Name;
+                            stale.State = DeviceState.Offline;
                         }
                     });
                 }

@@ -9,8 +9,9 @@ namespace OHelper.Core.Transfer;
 
 /// <summary>
 /// 传输队列：上传/下载、并发控制、暂停/续传、进度与速度统计。
-/// 走的是本项目的局域网 HTTP 通道（见 LanLinkService），不依赖 OPPO 的 OShare 协议，
-/// 因为后者的分片/帧格式在逆向里仍未确定（SPEC 10 §10 待验证清单第 5 项）。
+/// 手机走 OPPO 官方传输处理器（<see cref="OfficialUploadHandler"/> /
+/// <see cref="OfficialDownloadHandler"/>）；非官方对端保留 HTTP <c>/api/upload</c>、
+/// <c>/api/download</c> 路径。
 ///
 /// 线程约定：所有对 <see cref="TransferTask"/> 属性的写入都通过 <see cref="UiThread"/> 回到 UI 线程，
 /// 因为 TransferTask 直接绑定在列表里；后台线程只持有一份本地计数。
@@ -18,6 +19,14 @@ namespace OHelper.Core.Transfer;
 public sealed class TransferManager : IAsyncDisposable
 {
     private const string PauseMarker = "__paused__";
+
+    /// <summary>执行体收到的取消请求类型；None 表示没有显式请求（按取消处理）。</summary>
+    private enum CancelRequest
+    {
+        None = 0,
+        Pause = 1,
+        Cancel = 2,
+    }
 
     /// <summary>连续两个官方上传任务之间的间隔，等手机端释放上一轮 OShare 上传会话。</summary>
     private static readonly TimeSpan OfficialUploadQueueGap = TimeSpan.FromMilliseconds(1200);
@@ -29,6 +38,7 @@ public sealed class TransferManager : IAsyncDisposable
     private readonly object _sync = new();
     private readonly List<TransferTask> _known = new();
     private readonly Dictionary<string, CancellationTokenSource> _cancellations = new();
+    private readonly Dictionary<string, CancelRequest> _cancelRequests = new();
     private readonly Dictionary<string, Action> _externalCancels = new();
 
     public TransferManager(LogService log, SettingsService settings)
@@ -149,12 +159,21 @@ public sealed class TransferManager : IAsyncDisposable
 
         lock (_sync)
         {
-            if (_cancellations.TryGetValue(id, out var cts))
+            if (!_cancellations.TryGetValue(id, out var cts))
             {
-                // 标记为用户暂停：执行体据此把状态置为 Paused 而不是 Canceled
-                task.Error = PauseMarker;
-                cts.Cancel();
+                return;
             }
+
+            // 已经发出取消请求时不能再被暂停覆盖（中断先于暂停落地的竞态）
+            if (_cancelRequests.TryGetValue(id, out var requested) && requested == CancelRequest.Cancel)
+            {
+                return;
+            }
+
+            // 标记为用户暂停：执行体据此把状态置为 Paused 而不是 Canceled
+            _cancelRequests[id] = CancelRequest.Pause;
+            task.Error = PauseMarker;
+            cts.Cancel();
         }
     }
 
@@ -196,6 +215,14 @@ public sealed class TransferManager : IAsyncDisposable
             if (!_externalCancels.TryGetValue(id, out externalCancel)
                 && _cancellations.TryGetValue(id, out var cts))
             {
+                // 暂停请求已发出但执行体还没落到 Paused 时点了中断：取消优先，
+                // 把请求改为 Cancel 并清掉暂停标记，避免任务最终停在 Paused。
+                _cancelRequests[id] = CancelRequest.Cancel;
+                if (task.Error == PauseMarker)
+                {
+                    task.Error = string.Empty;
+                }
+
                 cts.Cancel();
                 return;
             }
@@ -460,6 +487,7 @@ public sealed class TransferManager : IAsyncDisposable
             lock (_sync)
             {
                 _cancellations[task.Id] = cts;
+                _cancelRequests.Remove(task.Id);
             }
 
             try
@@ -473,14 +501,20 @@ public sealed class TransferManager : IAsyncDisposable
             }
             catch (OperationCanceledException)
             {
-                if (task.Error == PauseMarker)
+                CancelRequest requested;
+                lock (_sync)
+                {
+                    _cancelRequests.TryGetValue(task.Id, out requested);
+                }
+
+                if (requested == CancelRequest.Pause)
                 {
                     SetTaskState(task, TransferState.Paused, clearError: true);
                     _log.Info("Transfer", $"已暂停：{task.FileName}");
                 }
                 else
                 {
-                    SetTaskState(task, TransferState.Canceled);
+                    SetTaskState(task, TransferState.Canceled, clearError: true);
                     _log.Info("Transfer", $"已取消：{task.FileName}");
                 }
             }
@@ -503,6 +537,7 @@ public sealed class TransferManager : IAsyncDisposable
                 lock (_sync)
                 {
                     _cancellations.Remove(task.Id);
+                    _cancelRequests.Remove(task.Id);
                 }
 
                 // 官方 OShare 上传每个任务都会起停一个本地服务端；连续任务之间留出间隔，

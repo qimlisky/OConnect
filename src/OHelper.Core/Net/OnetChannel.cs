@@ -868,7 +868,7 @@ public sealed class OnetChannel : IDisposable
     public event Action<string>? ConnectRejected;
 
     /// <summary>
-    /// 主动拨号后 12s 没收到任何帧（interact hello 等不到 accept）时触发，参数是 peer 地址。
+    /// 主动拨号后 23s 没收到任何帧（interact hello 等不到 accept）时触发，参数是 peer 地址。
     /// <see cref="ConnectPeerAsync"/> 只保证 hello 发出就算 true，这个事件才是「这轮拨号实际失败」
     /// 的信号 —— 不发它，discovery 的 <c>_connectFails</c> 永远不涨，退避永远从 5s 起步（无限循环）。
     /// </summary>
@@ -2009,14 +2009,14 @@ public sealed class OnetChannel : IDisposable
                         if (helloSentByUs)
                         {
                             using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                            idle.CancelAfter(TimeSpan.FromSeconds(12));
+                            idle.CancelAfter(TimeSpan.FromSeconds(23));
                             try
                             {
                                 read = await stream.ReadAsync(buffer.AsMemory(), idle.Token).ConfigureAwait(false);
                             }
                             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                             {
-                                _log.Warn("ONet", $"主动连接 {peer} 已 12s 没有收到任何帧 —— 断开重试");
+                                _log.Warn("ONet", $"主动连接 {peer} 已 23s 没有收到任何帧 —— 断开重试");
                                 // 通知 discovery 计一次真实失败（ConnectPeerAsync 已返回 true，
                                 // 否则 _connectFails 永远不涨、退避永远从 5s 起步 = 无限重试循环）。
                                 //

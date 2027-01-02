@@ -16,8 +16,9 @@ using OHelper.Wpf.ViewModels;
 namespace OHelper.Wpf.Views;
 
 /// <summary>
-/// 通知页。数据 = Core 的 NotificationCenter（手机 POST /api/notification 推进来就进这里）。
-/// 测试通知只在本地塞一条，方便先确认列表和计数。
+/// 通知页。数据 = Core 的 NotificationCenter（手机官方通道推来的通知会进这里；
+/// 启动时从本机加密通知记录加载历史，清空会同时清列表和记录）。
+/// 测试通知只在本地塞一条，方便先确认列表和计数，不写入记录。
 /// </summary>
 public partial class NotificationsView : UserControl, INotifyPropertyChanged
 {
@@ -28,6 +29,9 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
     private CancellationTokenSource? _appsCts;
     private bool _phoneAppsLoading;
     private bool _phoneAppsFetched;
+
+    /// <summary>当前过滤列表里显示的全部应用 key，供「全选」使用。</summary>
+    private List<string> _visibleFilterKeys = new();
 
     public SettingsViewModel Settings { get; }
 
@@ -119,8 +123,10 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
             }
         }
 
-        // 已经写进黑/白名单或静音表的 key，即使本机还没「见过」也要显示出来，方便取消。
-        foreach (var key in settings.NoticeFilterApps.Concat(settings.NoticeMutedApps))
+        // 已经写进黑/白名单、静音表或额外记录表的 key，即使本机还没「见过」也要显示出来，方便取消。
+        foreach (var key in settings.NoticeFilterApps
+                     .Concat(settings.NoticeMutedApps)
+                     .Concat(settings.NoticeRecordApps))
         {
             if (string.IsNullOrWhiteSpace(key) || apps.ContainsKey(key))
             {
@@ -131,13 +137,14 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
             apps[key] = string.IsNullOrWhiteSpace(resolved) ? key : resolved;
         }
 
+        _visibleFilterKeys = apps.Keys.ToList();
         UpdateFilterEntryState(apps.Count);
 
         BlacklistRadio.IsChecked = !whitelist;
         WhitelistRadio.IsChecked = whitelist;
         FilterModeHint.Text = whitelist
-            ? "白名单模式：只有勾选「允许通知」的应用会进入通知列表并提醒，其余应用全部不通知；名单为空时所有应用都不通知。"
-            : "黑名单模式：勾选「不通知」的应用不会进入通知列表、不弹提示、也不响提示音；名单为空时所有应用都正常通知。";
+            ? "白名单模式：只有勾选「允许通知」的应用会进入通知列表并提醒，其余应用全部不通知；名单为空时所有应用都不通知。勾了「额外记录」的应用即使不在白名单，也只会写入通知记录并显示在列表，不弹窗、不响铃。"
+            : "黑名单模式：勾选「不通知」的应用不会进入通知列表、不弹通知、也不响通知；名单为空时所有应用都正常通知。勾了「额外记录」的应用即使被「不通知」挡住，也会写入通知记录并显示在列表，但不弹窗、不响铃。";
 
         AppFilterList.Children.Clear();
         NoAppsHint.Visibility = apps.Count == 0 && !_phoneAppsLoading
@@ -154,9 +161,12 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
                 m => string.Equals(m, key, StringComparison.OrdinalIgnoreCase));
             var mutedNow = settings.NoticeMutedApps.Any(
                 m => string.Equals(m, key, StringComparison.OrdinalIgnoreCase));
+            var recordNow = settings.NoticeRecordApps.Any(
+                m => string.Equals(m, key, StringComparison.OrdinalIgnoreCase));
 
             var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -188,12 +198,25 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
             };
             muteToggle.Click += OnMuteToggle;
 
+            var recordToggle = new CheckBox
+            {
+                Content = "额外记录",
+                IsChecked = recordNow,
+                VerticalAlignment = VerticalAlignment.Center,
+                Tag = key,
+                Margin = new Thickness(12, 0, 0, 0),
+                ToolTip = "即使这个应用被设为不通知/不在白名单，也把通知内容写进通知记录并显示在列表（只记录，不弹窗不响铃）",
+            };
+            recordToggle.Click += OnRecordToggle;
+
             Grid.SetColumn(label, 0);
             Grid.SetColumn(filterToggle, 1);
             Grid.SetColumn(muteToggle, 2);
+            Grid.SetColumn(recordToggle, 3);
             row.Children.Add(label);
             row.Children.Add(filterToggle);
             row.Children.Add(muteToggle);
+            row.Children.Add(recordToggle);
             AppFilterList.Children.Add(row);
         }
     }
@@ -511,6 +534,53 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
         RebuildAppFilters();
     }
 
+    private void OnSelectAllNoticeFilter(object sender, RoutedEventArgs e)
+    {
+        if (_visibleFilterKeys.Count == 0)
+        {
+            return;
+        }
+
+        var added = 0;
+        _host.Settings.Update(s =>
+        {
+            s.NoticeFilterApps ??= new();
+            foreach (var key in _visibleFilterKeys)
+            {
+                if (s.NoticeFilterApps.Any(m => string.Equals(m, key, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                s.NoticeFilterApps.Add(key);
+                added++;
+            }
+        });
+
+        if (added > 0)
+        {
+            var whitelist = string.Equals(_host.Settings.Current.NoticeFilterMode, NoticeFilterModes.Whitelist,
+                StringComparison.OrdinalIgnoreCase);
+            _host.Log.Info("Notice", $"全选通知{(whitelist ? "白名单" : "黑名单")}：新增 {added} 个应用");
+        }
+
+        RebuildAppFilters();
+    }
+
+    private void OnClearAllNoticeFilter(object sender, RoutedEventArgs e)
+    {
+        var removed = _host.Settings.Current.NoticeFilterApps?.Count ?? 0;
+        if (removed > 0)
+        {
+            _host.Settings.Update(s => s.NoticeFilterApps.Clear());
+            var whitelist = string.Equals(_host.Settings.Current.NoticeFilterMode, NoticeFilterModes.Whitelist,
+                StringComparison.OrdinalIgnoreCase);
+            _host.Log.Info("Notice", $"全不选通知{(whitelist ? "白名单" : "黑名单")}：清空 {removed} 个应用");
+        }
+
+        RebuildAppFilters();
+    }
+
     private void OnMuteToggle(object sender, RoutedEventArgs e)
     {
         if (sender is not CheckBox { Tag: string key } box)
@@ -528,6 +598,25 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
 
         var result = _host.ToggleNoticeMute(key);
         _host.Log.Info("Notice", $"{(result ? "静音" : "恢复")}应用通知：{key}");
+    }
+
+    private void OnRecordToggle(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { Tag: string key } box)
+        {
+            return;
+        }
+
+        var recordNow = _host.Settings.Current.NoticeRecordApps.Any(
+            m => string.Equals(m, key, StringComparison.OrdinalIgnoreCase));
+        var wantRecord = box.IsChecked == true;
+        if (recordNow == wantRecord)
+        {
+            return;
+        }
+
+        var result = _host.ToggleNoticeRecordApp(key);
+        _host.Log.Info("Notice", $"{(result ? "加入" : "移出")}额外记录应用：{key}");
     }
 
     public ObservableCollection<NotificationItem> Items => _host.Notifications.Items;
@@ -552,19 +641,17 @@ public partial class NotificationsView : UserControl, INotifyPropertyChanged
             AppName = "微信",
             PackageName = "com.tencent.mm",
             Title = "测试通知",
-            Text = "这条通知来自「测试通知」按钮，说明通知页与局域网接口都正常。",
+            Text = "这条通知来自「测试通知」按钮，只用于预览列表效果，不会写入通知记录。",
             PostedAt = DateTimeOffset.Now,
         };
 
-        _host.Notifications.Add(item);
+        _host.Notifications.Add(item, persist: false);
         _host.Log.Info("Notice", $"测试通知已加入列表（共 {Items.Count} 条）");
     }
 
     private void Clear()
     {
-        Items.Clear();
-        _host.Log.Info("Notice", "通知列表已清空");
-        OnPropertyChanged(nameof(CountText));
-        OnPropertyChanged(nameof(HasItems));
+        _host.Notifications.Clear();
+        _host.Log.Info("Notice", "通知列表与通知记录已清空");
     }
 }

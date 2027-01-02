@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using OHelper.Core.Infrastructure;
+using OHelper.Core.Updates;
 using OHelper.Wpf.Hosting;
 using OHelper.Wpf.Shell;
 using OHelper.Wpf.Themes;
@@ -37,38 +38,6 @@ public partial class App : Application
         }
 
         return false;
-    }
-
-    /// <summary>
-    /// 局域网 HTTP（LanLinkService）一直监听 0.0.0.0 且没有任何身份校验：
-    /// 同一网段的任何设备都能浏览/下载/上传共享目录、读写剪贴板、读通知。
-    /// 这里做一次性迁移把它默认关掉，之后用户在设置里自己决定。
-    /// </summary>
-    private static void EnsureLanHttpDefaultOff(AppHost host)
-    {
-        try
-        {
-            var configDir = OHelper.Core.Infrastructure.AppPaths.ConfigDirectory;
-            Directory.CreateDirectory(configDir);
-
-            var marker = Path.Combine(configDir, "lan-http-default-off-v1");
-            if (File.Exists(marker))
-            {
-                return;
-            }
-
-            if (host.Settings.Current.AllowLanAccess)
-            {
-                host.Settings.Update(s => s.AllowLanAccess = false);
-                host.Log.Info("App", "已默认关闭局域网 HTTP 访问（47600 不再监听，可在设置里重新打开）");
-            }
-
-            AtomicFile.WriteAllText(marker, DateTimeOffset.Now.ToString("O"));
-        }
-        catch (Exception ex)
-        {
-            host.Log.Warn("App", "初始化“局域网访问默认关闭”失败：" + ex.Message);
-        }
     }
 
     /// <summary>
@@ -192,6 +161,15 @@ public partial class App : Application
             return;
         }
 
+        // 上次更新若留下待确认标记：第一次启动记录尝试次数，连续启动失败则启动回滚脚本并退出。
+        if (UpdateService.TryHandlePendingUpdateOnStartup())
+        {
+            _singleInstance?.Dispose();
+            _singleInstance = null;
+            Shutdown(0);
+            return;
+        }
+
         // Core 服务先装配（这一步只建对象，不起监听），再把界面拉起来。
         // 启动阶段的异常不会走 DispatcherUnhandledException，必须自己兜住，
         // 否则配置损坏/原生库缺失会表现成“双击没反应”。
@@ -204,7 +182,7 @@ public partial class App : Application
             // 于是 ONet 每帧上万字符的十六进制照写，一天 8~9MB。默认空表 = 不再写 Info。
             _host.Log.Filter.Apply(_host.Settings.Current.LogSaveCategories);
 
-            // 级别已经在 AppHost.Initialize 里落地（默认「只记错误」，见 LogLevelStore），
+            // 级别已经在 AppHost.Initialize 里落地（默认「警告和错误」，见 LogLevelStore），
             // 这里再设一次是为了「用户刚在设置页改过」的场景也不被绕过。
             _host.Log.MinimumLevel = LogLevelStore.Load();
         }
@@ -221,9 +199,6 @@ public partial class App : Application
 
         // 默认后台启动：只做一次迁移，之后尊重用户在设置里关掉的选择。
         EnsureBackgroundStartDefault(_host);
-
-        // 默认关闭局域网 HTTP：这个端口没有任何身份校验，先关掉再谈功能。
-        EnsureLanHttpDefaultOff(_host);
 
         // 主题先落地再建窗口：窗口的第一次渲染就用最终配色，不闪白底。
         ThemeManager.Apply(ThemeManager.ResolveDark(_host.Settings.Current.Theme));
@@ -270,6 +245,16 @@ public partial class App : Application
         // 注册失败则保留上面的托盘气泡 / 自绘浮层兜底。
         WindowsToastNotice.Register(line => _host.Log.Info("Notice", line));
 
+        // 更新健康检查：壳窗口、托盘与通知通道就绪后，在 UI 空闲时确认本次更新启动成功，
+        // 删除 pending-update 标记并清理回滚备份；在此之前退出或超时由更新脚本自动还原。
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (_host is not null)
+            {
+                UpdateService.ConfirmStartupHealthy(_host.Log);
+            }
+        }));
+
         // 监听类服务等首帧出来再起，避免启动卡一下。
         // 单个监听起不来（端口被占、权限不足）只影响对应功能，不能让整个程序起不来。
         try
@@ -282,7 +267,7 @@ public partial class App : Application
             ConfirmWindow.Info(
                 "OHelper",
                 "连接服务没能启动：" + ex.Message
-                + "\n\n程序可以继续用，但手机可能连不上。看日志 [App] / [LanLink] 的报错。",
+                + "\n\n程序可以继续用，但手机可能连不上。看日志 [App] / [Onet] 的报错。",
                 glyph: "\uE7BA");
         }
 

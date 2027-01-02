@@ -199,8 +199,6 @@
                 </Button>
                 <Button Content="上传文件" Style="{StaticResource GhostButton}" FontSize="13" MinHeight="30"
                         Click="OnUpload" IsEnabled="{Binding HasDevice}" Margin="0,0,6,0" />
-                <Button Content="共享目录" Style="{StaticResource GhostButton}" FontSize="13" MinHeight="30"
-                        Command="{Binding OpenSharedCommand}" Margin="0,0,6,0" />
                 <Button Content="下载目录" Style="{StaticResource GhostButton}" FontSize="13" MinHeight="30"
                         Command="{Binding OpenDownloadCommand}" />
             </StackPanel>

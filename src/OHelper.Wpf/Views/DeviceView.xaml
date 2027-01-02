@@ -11,7 +11,6 @@
     <!--
         设备页 —— 对照 winui3APP\Views\HomePage.xaml 一比一复刻，数据已接 Core：
           页头（OHelper + 副标题，右侧搜索提示 + 两个按钮）
-          → 本机一条（DeviceName / 本机 IP:端口 · 局域网服务状态 / 复制地址）
           → 设备卡（DeviceStore 列表；行：40 圆头像 + 名称/地址·通道 + 状态 + 连接或断开 + ⋯）
           → 底部状态栏。
     -->
@@ -47,30 +46,6 @@
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel>
-
-                <!-- 本机一条 -->
-                <Border Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,12">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding LocalName}" FontWeight="SemiBold"
-                                       Style="{StaticResource Body}" />
-                            <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0">
-                                <Run Text="{Binding LocalAddress, Mode=OneWay}" />
-                                <Run Text="  ·  " />
-                                <Run Text="{Binding ServiceStateText, Mode=OneWay}" />
-                            </TextBlock>
-                        </StackPanel>
-
-                        <Button Grid.Column="1" Content="复制地址" Style="{StaticResource GhostButton}"
-                                Command="{Binding CopyAddressCommand}"
-                                VerticalAlignment="Center" Margin="12,0,0,0" />
-                    </Grid>
-                </Border>
 
                 <!-- 设备卡 -->
                 <Border Style="{StaticResource Card}">
@@ -266,7 +241,7 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBox Style="{StaticResource InputBox}" Height="30"
                                          Text="{Binding ManualAddress, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                         ToolTip="例如 192.168.1.23:47600" />
+                                         ToolTip="例如 192.168.1.23:10152（只填 IP 默认端口 10152）" />
                                 <Button Grid.Column="1" Content="添加" Style="{StaticResource AccentButton}"
                                         Height="30" Padding="14,0" Margin="8,0,0,0"
                                         Command="{Binding AddManualCommand}" />

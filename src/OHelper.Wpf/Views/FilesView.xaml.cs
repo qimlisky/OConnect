@@ -107,7 +107,7 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
     /// <summary>是不是在一级菜单列表上（还没进任何分类或目录）。</summary>
     private bool _atRootMenu = true;
     private string _editName = string.Empty;
-    private string _statusText = "选择一台设备以浏览它的共享目录";
+    private string _statusText = "选择一台设备以浏览它的文件";
     private string _deviceHint = string.Empty;
 
     /// <summary>拖拽悬停提示（占用 DeviceHint 那一行），以及它盖住的原文，松手/离开时还原。</summary>
@@ -152,7 +152,6 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
         RebuildCrumbs();
         UpdateSummary();
 
-        OpenSharedCommand = new RelayCommand(() => OpenFolder(_host.Settings.Current.SharedFolder, "共享目录"));
         OpenDownloadCommand = new RelayCommand(() => OpenFolder(_host.Settings.Current.DownloadFolder, "下载目录"));
 
         // [!] 主窗口收起时会丢掉页面实例（用户要求主窗口不缓存），
@@ -618,8 +617,6 @@ public partial class FilesView : UserControl, INotifyPropertyChanged
         get => _statusText;
         private set => SetProperty(ref _statusText, value);
     }
-
-    public RelayCommand OpenSharedCommand { get; }
 
     public RelayCommand OpenDownloadCommand { get; }
 

@@ -19,7 +19,7 @@ namespace OHelper.Wpf.Hosting;
 
 /// <summary>
 /// WPF 侧的装配根。和 WinUI 版的 AppServices 对齐到「手机官方通道」这一层：
-/// 日志 / 设置 / 通知中心 / 局域网 / adb / 设备库 / 设备发现 / scrcpy / 传输管理，
+/// 日志 / 设置 / 通知中心 / adb / 设备库 / 设备发现 / scrcpy / 传输管理，
 /// 外加手机侧的 10152（Onet）、46999（DataBus）、7236（ODMF）三条监听与文件 API。
 /// 投屏走官方 ODMF 链路（和 WinUI 一致）；scrcpy 是独立栏目，不能混用。
 /// </summary>
@@ -61,8 +61,6 @@ public sealed class AppHost : IAsyncDisposable
     private CancellationTokenSource? _noticeWindowCts;
     private int _noticeBacklogCount;
     private bool _hadConnectedDevice;
-
-    public LanLinkService Lan { get; }
 
     public AdbService Adb { get; }
 
@@ -118,7 +116,6 @@ public sealed class AppHost : IAsyncDisposable
         Log.AttachFile(AppPaths.LogDirectory);
 
         Settings = new SettingsService(Log);
-        Lan = new LanLinkService(Log, Settings, Notifications, QueuePhoneNotification);
         Adb = new AdbService(Log);
         Identities = new DeviceIdentityStore(Log);
         Devices = new DeviceStore(Log, Identities);
@@ -172,7 +169,7 @@ public sealed class AppHost : IAsyncDisposable
         Onet.PhoneStartMirrorSeen += onPhoneStartMirror;
         DataBus.PhoneStartMirrorSeen += onPhoneStartMirror;
 
-        Discovery = new DeviceDiscoveryService(Log, Settings, Devices, Lan, Adb)
+        Discovery = new DeviceDiscoveryService(Log, Settings, Devices, Adb)
         {
             Onet = Onet,
             Odmf = Odmf,
@@ -250,7 +247,7 @@ public sealed class AppHost : IAsyncDisposable
         Transfers.OfficialDownloadHandler = RunOfficialDownloadAsync;
         PhoneTransfer.EndpointAnnounced += StartPhoneReceive;
 
-        ClipboardSync = new ClipboardSyncService(Log, Lan, Onet, DataBus, Settings);
+        ClipboardSync = new ClipboardSyncService(Log, Onet, DataBus, Settings);
 
         // 投屏窗口/解码：只接 ODMF 的 VideoAccessUnit，不碰 scrcpy。
         CastSession = new CastSessionHost(Odmf, Log);
@@ -1294,16 +1291,9 @@ public sealed class AppHost : IAsyncDisposable
     /// 调用发生在首次确认之前，所以「允许并记住」的第一次拨号仍是 WLAN。
     /// </summary>
     private int ResolveOutboundLinkType(string rawAddress, string? reportedDeviceId)
-    {
-        if (!OnetCodec.TrustedPeerUsbLinkTypeEnabled)
-        {
-            return OnetCodec.ScpLinkTypeWlan;
-        }
-
-        return IsTrustedPeerForAutoConnect(rawAddress, reportedDeviceId)
+        => IsTrustedPeerForAutoConnect(rawAddress, reportedDeviceId)
             ? OnetCodec.ScpLinkTypeUsb
             : OnetCodec.ScpLinkTypeWlan;
-    }
 
     /// <summary>
     /// 无感连接：PC 主动拨号前的电脑端确认 / 信任判断。
@@ -1758,8 +1748,10 @@ public sealed class AppHost : IAsyncDisposable
         var appKey = NoticeAppKey(item);
         RememberNoticeApp(appKey, item.DisplayAppName);
 
-        // 黑名单 / 白名单：被过滤的应用完全不通知（不进列表、不弹窗、不响铃）。
-        if (IsNoticeFilteredByApp(item))
+        // 黑名单 / 白名单：被过滤的应用默认完全不通知（不进列表、不弹窗、不响铃）；
+        // 但如果在通知页给它勾了「额外记录」，只写进通知记录并显示在列表，仍然不提醒。
+        var filtered = IsNoticeFilteredByApp(item);
+        if (filtered && !IsNoticeExtraRecordApp(item, appKey))
         {
             var modeName = string.Equals(Settings.Current.NoticeFilterMode, NoticeFilterModes.Whitelist,
                 StringComparison.OrdinalIgnoreCase) ? "白名单" : "黑名单";
@@ -1771,15 +1763,16 @@ public sealed class AppHost : IAsyncDisposable
         // [!] 10152、46999 两条通道和 OnetChannel.NotificationSink 会各投递一次同一条通知；
         //     列表只保留本轮第一条，避免手机每 10 秒整份重推的快照堆出重复项。
         //     静音只影响弹窗/声音，不影响列表（和设置页说明一致）。
-        // 图标先瘦身：按应用共享一份 96px PNG，列表 200 条不再各挂几百 KB 的原图。
+        // 图标先瘦身：按应用共享一份 96px PNG，列表 3000 条不再各挂几百 KB 的原图。
         item.IconBytes = NoticeIcons.Slim(appKey, item.IconBytes);
 
         var listKey = NoticeKey(item);
         lock (_seenNoticeGate)
         {
             // 手机每 10 秒整份重推，这个集合只用来吃掉同一批里的重复项；
-            // 不设上限会一直涨，超过 2000 直接清空重来（最坏情况只是同一条再进列表一次）。
-            if (_listedNoticeKeys.Count > 2000)
+            // 启动加载通知记录时也会把历史 key 填进来，避免重推把历史再记一遍。
+            // 不设上限会一直涨，超过上限直接清空重来（最坏情况只是同一条再进列表一次）。
+            if (_listedNoticeKeys.Count > NotificationCenter.MaxItems + 2000)
             {
                 _listedNoticeKeys.Clear();
             }
@@ -1792,8 +1785,15 @@ public sealed class AppHost : IAsyncDisposable
         }
 
         Notifications.Add(item);
-        Log.Info("Notice", $"[NOTICE] 进列表：{LogSensitive.Text(item.AppName)} / {LogSensitive.Text(item.DisplayTitle)}"
-                           + (item.HasIcon ? "（带图标）" : "（无图标）"));
+        Log.Info("Notice", filtered
+            ? $"[RECORD] 额外记录（不提醒）：{LogSensitive.Text(item.AppName)} / {LogSensitive.Text(item.DisplayTitle)}"
+            : $"[NOTICE] 进列表：{LogSensitive.Text(item.AppName)} / {LogSensitive.Text(item.DisplayTitle)}"
+              + (item.HasIcon ? "（带图标）" : "（无图标）"));
+
+        if (filtered)
+        {
+            return;
+        }
 
         if (!Settings.Current.ShowNotificationToast)
         {
@@ -2215,19 +2215,29 @@ public sealed class AppHost : IAsyncDisposable
         });
     }
 
-    private static string NoticeAppKey(NotificationItem item) =>
-        !string.IsNullOrWhiteSpace(item.PackageName)
-            ? item.PackageName.Trim()
-            : item.AppName.Trim();
+    private static string NoticeAppKey(NotificationItem item) => NotificationKeys.AppKey(item);
 
-    /// <summary>同一条通知的稳定 key：手机 notificationKey（没有就用内容） + 内容。</summary>
-    private static string NoticeKey(NotificationItem item)
+    /// <summary>同一条通知的稳定 key：手机 notificationKey（没有就用内容） + 应用 + 标题 + 正文。</summary>
+    private static string NoticeKey(NotificationItem item) => NotificationKeys.ContentKey(item);
+
+    /// <summary>该应用是否在「额外记录」清单里（按包名、应用名或组合 key 匹配）。</summary>
+    private bool IsNoticeExtraRecordApp(NotificationItem item, string appKey)
     {
-        var appKey = NoticeAppKey(item);
-        // 手机没给 notificationKey 时不能拿本地随机 Id：10152/46999 会各自解析出不同的 Id，
-        // 同一条通知就会被当成两条。这里退回内容身份，和 WinUI 的判重规则一致。
-        var identity = string.IsNullOrWhiteSpace(item.SourceKey) ? "content" : item.SourceKey!;
-        return $"{appKey}|{identity}|{item.Title}|{item.Text}";
+        var list = Settings.Current.NoticeRecordApps;
+        if (list is null || list.Count == 0)
+        {
+            return false;
+        }
+
+        var packageName = item.PackageName?.Trim() ?? string.Empty;
+        var appName = item.AppName?.Trim() ?? string.Empty;
+        return list.Any(k =>
+            !string.IsNullOrWhiteSpace(k)
+            && (string.Equals(k, appKey, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(packageName)
+                    && string.Equals(k, packageName, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(appName)
+                    && string.Equals(k, appName, StringComparison.OrdinalIgnoreCase))));
     }
 
     private bool IsNoticeMuted(string key)
@@ -2630,6 +2640,38 @@ public sealed class AppHost : IAsyncDisposable
         return listed;
     }
 
+    /// <summary>
+    /// 通知页用：切换某应用是否「额外记录」。
+    /// 勾上后即使它被黑白名单挡住不提醒，通知内容也会写进通知记录并显示在列表。返回 true = 现在在清单内。
+    /// </summary>
+    public bool ToggleNoticeRecordApp(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return false;
+        }
+
+        key = key.Trim();
+        var listed = false;
+        Settings.Update(s =>
+        {
+            s.NoticeRecordApps ??= new();
+            var hit = s.NoticeRecordApps.FirstOrDefault(
+                m => string.Equals(m, key, StringComparison.OrdinalIgnoreCase));
+            if (hit is null)
+            {
+                s.NoticeRecordApps.Add(key);
+                listed = true;
+            }
+            else
+            {
+                s.NoticeRecordApps.Remove(hit);
+            }
+        });
+
+        return listed;
+    }
+
     /// <summary>通知页用：切换某应用是否静音。</summary>
     public bool ToggleNoticeMute(string key)
     {
@@ -2716,6 +2758,30 @@ public sealed class AppHost : IAsyncDisposable
 
         var host = new AppHost();
         Current = host;
+
+        // 启动时加载本机通知记录（加密分段文件），重启后通知页仍能看到之前记录的。
+        // 必须在窗口创建前做：此时列表还没被界面订阅，一次性填充不会触发大量 UI 刷新。
+        try
+        {
+            var loaded = host.Notifications.LoadHistory();
+            if (loaded > 0)
+            {
+                lock (host._seenNoticeGate)
+                {
+                    foreach (var item in host.Notifications.Snapshot())
+                    {
+                        host._listedNoticeKeys.Add(NoticeKey(item));
+                    }
+                }
+
+                host.Log.Info("Notice", $"已加载通知记录 {loaded} 条");
+            }
+        }
+        catch (Exception ex)
+        {
+            host.Log.Warn("Notice", "加载通知记录失败：" + ex.Message);
+        }
+
         return host;
     }
 
@@ -2743,26 +2809,6 @@ public sealed class AppHost : IAsyncDisposable
         // 提示音音量：播放时读的是 NoticeChime.Volume 这个静态字段，
         // 进程启动时从 settings.json 灌一次，之后由设置页的滑杆实时改。
         NoticeChime.Volume = NoticeVolume;
-
-        try
-        {
-            // 局域网 HTTP 是这套里唯一没有身份校验的入口：0.0.0.0 监听、
-            // 谁都能浏览/下载/上传共享目录、读写剪贴板、读通知。
-            // 现已由 LanLinkService.FeatureEnabled 整体停用，不论设置里以前是否开过都不监听。
-            if (LanLinkService.FeatureEnabled && Settings.Current.AllowLanAccess)
-            {
-                Lan.Start();
-                Log.Info("Lan", $"局域网服务已启动 · 端口 {Lan.Port} · {Lan.PrimaryUrl}（无密码，仅限可信网络）");
-            }
-            else
-            {
-                Log.Info("Lan", "局域网 HTTP 功能已停用：未监听端口（手机连接与文件传输不受影响）");
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Exception("Lan", ex, "启动局域网服务失败");
-        }
 
         // 手机侧三条监听：10152 信令、46999 DataBus、7236 ODMF。
         // 端口被官方 OPPO 互联 占住时 Core 会每 5s 自己重试绑定，这里只记录一次结果。
@@ -2842,15 +2888,6 @@ public sealed class AppHost : IAsyncDisposable
 
         try
         {
-            await Lan.StopAsync();
-        }
-        catch
-        {
-            // 退出路径不抛
-        }
-
-        try
-        {
             lock (_phoneReceiveGate)
             {
                 _phoneReceiveCts?.Cancel();
@@ -2917,6 +2954,16 @@ public sealed class AppHost : IAsyncDisposable
         {
             _seenSaveTimer?.Stop();
             FlushSeen();
+        }
+        catch
+        {
+            // 退出路径不抛
+        }
+
+        // 通知记录是合并写，退出前把队列里最后 1 秒内的记录补写掉
+        try
+        {
+            NotificationRecordStore.Flush();
         }
         catch
         {

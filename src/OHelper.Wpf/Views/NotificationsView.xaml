@@ -70,7 +70,8 @@
     <!--
         通知页 —— 列表主视图：
           页头 → 应用过滤 / 通知设置入口 → 状态卡（条数 + 测试通知 / 清空）→ 独立通知卡片列表（44 圆形头像 + 标题 / 正文 / 应用名 + 时间）。
-        通知设置在同页的独立子页里；数据已接 Core 的 NotificationCenter：手机 POST /api/notification 推进来的条目会出现在这里。
+        通知设置在同页的独立子页里；数据已接 Core 的 NotificationCenter：手机通过官方通道推来的通知会进这里，
+        并加密记录到本机（data\notifications），重启后启动时从通知记录加载。
     -->
 
     <Grid>
@@ -85,7 +86,7 @@
         <StackPanel Grid.Row="0">
             <TextBlock Text="通知" Style="{StaticResource PageTitle}" />
             <TextBlock Style="{StaticResource PageSubtitle}"
-                       Text="手机通知会实时同步到下方列表。可按应用过滤通知，或在「通知设置」里调整弹出样式、停留时间和提示音。" />
+                       Text="手机通知会实时同步到下方列表，并加密记录到本机（重启后仍能看到之前记录的）。可按应用过滤通知，或在「通知设置」里调整弹出样式、停留时间和提示音。" />
         </StackPanel>
 
         <!-- 顶部配置区：应用过滤展开后在这里内部滚动，避免挤掉下方通知列表 -->
@@ -152,10 +153,25 @@
                     <TextBlock x:Name="FilterModeHint" Style="{StaticResource Caption}" TextWrapping="Wrap"
                                Margin="0,0,0,6" />
                     <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6"
-                               Text="「不通知」= 不进通知列表、不弹提示、不响提示音；「静音」= 仍进列表，只是不弹不响。列表来自手机应用列表，见过的应用和已选应用也会保留在这里。" />
-                    <TextBlock x:Name="AppListStatusText" Style="{StaticResource Caption}"
-                               TextWrapping="Wrap" Margin="0,0,0,6"
-                               Text="连接手机后会自动获取手机应用列表；也可以点「刷新应用列表」。" />
+                               Text="「不通知」= 不进通知列表、不弹提示、不响提示音；「静音」= 仍进列表，只是不弹不响；「额外记录」= 即使被「不通知」挡住，也写入通知记录并显示在列表，但只记录、不弹不响。列表来自手机应用列表，见过的应用和已选应用也会保留在这里。" />
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="AppListStatusText" Grid.Column="0" Style="{StaticResource Caption}"
+                                   TextWrapping="Wrap" VerticalAlignment="Center"
+                                   Text="连接手机后会自动获取手机应用列表；也可以点「刷新应用列表」。" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                                    Margin="8,0,0,0">
+                            <Button Content="全选" Style="{StaticResource GhostButton}"
+                                    Click="OnSelectAllNoticeFilter" Margin="0,0,8,0"
+                                    ToolTip="把当前列表里的应用全部勾选进黑/白名单" />
+                            <Button Content="全不选" Style="{StaticResource GhostButton}"
+                                    Click="OnClearAllNoticeFilter"
+                                    ToolTip="清空黑/白名单，取消当前列表里的全部勾选" />
+                        </StackPanel>
+                    </Grid>
 
                     <ScrollViewer MaxHeight="320"
                                   VerticalScrollBarVisibility="Auto"
@@ -215,7 +231,7 @@
 
         <!-- 通知列表：借鉴参考项目，把每条通知做成独立卡片，不再塞进一张大卡片里用分隔线切分 -->
         <Grid Grid.Row="2">
-            <!-- 200 条通知如果全量生成 UI（每条都带图标画刷和三个 TextBlock），
+            <!-- 通知最多 3000 条，如果全量生成 UI（每条都带图标画刷和三个 TextBlock），
                  光这一页就要吃几十 MB。ScrollViewer 放进 ItemsControl 自己的模板里，
                  VirtualizingStackPanel 才能真正拿到视口、只留可视区附近的几行。 -->
             <ItemsControl ItemsSource="{Binding Items}"
@@ -312,7 +328,7 @@
                                Text="手机连上后，通知会实时同步到这里；也可以先点上面的「测试通知」看看列表效果。" />
                     <TextBlock Style="{StaticResource Caption}" TextAlignment="Center" Margin="0,10,0,0"
                                Foreground="{DynamicResource TextTertiaryBrush}"
-                               Text="手机端接口：POST /api/notification（appName / title / text / packageName / postedAt）" />
+                               Text="通知记录加密保存在本机 data\notifications（每段 512 KB，最多约 1 MB，写满自动删最旧的记录）；图标不写进记录。" />
                 </StackPanel>
             </Border>
         </Grid>        </Grid>

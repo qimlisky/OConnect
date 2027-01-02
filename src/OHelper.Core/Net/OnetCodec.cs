@@ -61,16 +61,6 @@ public static class OnetCodec
     public const bool OfficialUsbLinkTypeEnabled = false;
 
     /// <summary>
-    /// 无感连接下，**已信任设备**的主动拨号是否允许临时声明 <c>linkType=USB(3)</c> 以命中手机免弹分支。
-    ///
-    /// <para>仅由 AppHost 在「无感模式 + 信任表 deviceId/地址同时命中」时通过
-    /// <see cref="OnetChannel.ConnectPeerAsync"/> 的 <c>linkType</c> 参数按次传入；
-    /// 未信任/首次连接仍声明 WLAN(1) 走手机正常确认。这是对厂商 USB 兼容分支的复用，
-    /// 不是真实 USB 互联（USB/ADB 仅用于 scrcpy）。置 false 可一键关闭该动态策略。</para>
-    /// </summary>
-    public const bool TrustedPeerUsbLinkTypeEnabled = true;
-
-    /// <summary>
     /// sync（<c>cmd=1</c>）里要声明的 keyType（<c>#2</c>）。
     ///
     /// <para><b>必须是 <c>UKEY2(1)</c></b>：手机 <c>sg/g0.java</c> 对 <c>keyType==2</c> 的对端

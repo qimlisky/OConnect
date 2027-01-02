@@ -11,7 +11,7 @@ public sealed class RemoteEntry
     /// </summary>
     public string RawName { get; set; } = string.Empty;
 
-    /// <summary>相对共享目录根的路径（用 '/' 分隔）。</summary>
+    /// <summary>相对当前目录根的路径（用 '/' 分隔）。</summary>
     public string RelativePath { get; set; } = string.Empty;
 
     public bool IsDirectory { get; set; }

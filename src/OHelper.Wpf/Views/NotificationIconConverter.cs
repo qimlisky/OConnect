@@ -18,7 +18,7 @@ namespace OHelper.Wpf.Views;
 /// </summary>
 public sealed class NotificationIconConverter : IValueConverter
 {
-    // 200 条通知 + 图标按应用共享（见 Hosting/NoticeIcons），实际唯一图标一般十几个；
+    // 通知列表 + 图标按应用共享（见 Hosting/NoticeIcons），实际唯一图标一般十几个；
     // 上限只防极端情况，128 × 96px ≈ 4.5MB，超了整表清空重解。
     private const int MaxCache = 128;
     private const int DecodeWidth = 96;

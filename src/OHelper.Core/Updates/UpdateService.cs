@@ -9,12 +9,15 @@ namespace OHelper.Core.Updates;
 
 /// <summary>
 /// 读取 GitHub Release 的 <c>update.json</c>，选择增量包或完整包，校验 SHA-256，
-/// 然后启动 PowerShell 更新脚本：主程序退出后由脚本备份、替换文件并在失败时回滚。
+/// 然后启动 PowerShell 更新脚本：主程序退出后由脚本备份、替换文件并保留回滚备份，
+/// 新版本启动就绪确认成功后才清理备份；复制失败或新版本启动失败时自动还原备份。
 /// </summary>
 public sealed class UpdateService
 {
     public const string DefaultIndexUrl =
         "https://github.com/qimlisky/OHelper/releases/latest/download/update.json";
+
+    public const string PendingUpdateFileName = "pending-update.json";
 
     private const string DownloadBase = "https://github.com/qimlisky/OHelper/releases/download";
 
@@ -207,6 +210,7 @@ public sealed class UpdateService
             else
             {
                 ValidateFullPackage(temp);
+                await PrepareFullCleanupAsync(plan, ct).ConfigureAwait(false);
             }
 
             File.Move(temp, destination, overwrite: true);
@@ -242,6 +246,16 @@ public sealed class UpdateService
         var scriptPath = Path.Combine(AppPaths.UpdateDirectory, "apply-update.ps1");
         File.WriteAllText(scriptPath, ApplyScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
+        // 完整包模式没有包内删除清单：把「旧版本清单有、新版本清单没有」的文件写给安装脚本清理
+        var deleteListPath = Path.Combine(AppPaths.UpdateDirectory, "full-delete.json");
+        File.WriteAllText(
+            deleteListPath,
+            JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["delete"] = plan.IsPatch ? new List<string>() : plan.FullDeletePaths,
+            }),
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
         var exe = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exe))
         {
@@ -273,10 +287,254 @@ public sealed class UpdateService
         psi.ArgumentList.Add(plan.IsPatch ? "patch" : "full");
         psi.ArgumentList.Add("-RestartExe");
         psi.ArgumentList.Add(exe);
+        psi.ArgumentList.Add("-DeleteList");
+        psi.ArgumentList.Add(deleteListPath);
+        psi.ArgumentList.Add("-TargetVersion");
+        psi.ArgumentList.Add(plan.Version);
 
         var process = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动更新脚本");
         _log.Info("Update", $"已启动更新脚本（PID={process.Id}），等待主程序退出后替换文件");
+    }
+
+    /// <summary>
+    /// 启动时检查上次更新是否留下待确认标记：
+    /// 第一次启动只记录尝试次数，由主窗口/托盘就绪后调用 <see cref="ConfirmStartupHealthy"/> 清理；
+    /// 如果标记仍在且已经尝试过启动一次，说明新版本启动失败，启动恢复脚本还原备份并退出当前进程。
+    /// 返回 true 表示正在回滚，调用方应立即退出，由恢复脚本重启旧版本。
+    /// </summary>
+    public static bool TryHandlePendingUpdateOnStartup()
+    {
+        var markerPath = PendingUpdateMarkerPath;
+        if (!File.Exists(markerPath))
+        {
+            return false;
+        }
+
+        var marker = TryReadPendingMarker(markerPath);
+        if (marker is null)
+        {
+            TryDeleteFile(markerPath);
+            return false;
+        }
+
+        if (!TryGetSafeBackupDirectory(marker.BackupDirectory, out _))
+        {
+            WriteUpdateTrace("pending marker backup missing or unsafe; dropping marker");
+            TryDeleteFile(markerPath);
+            return false;
+        }
+
+        if (marker.Attempts >= 1)
+        {
+            var appDir = AppContext.BaseDirectory;
+            var exe = Environment.ProcessPath ?? Path.Combine(appDir, "OHelper.exe");
+            if (TryLaunchRecoveryScript(markerPath, appDir, exe))
+            {
+                return true;
+            }
+
+            WriteUpdateTrace("recover launch failed; continue startup with pending marker");
+            return false;
+        }
+
+        marker.Attempts = 1;
+        try
+        {
+            AtomicFile.WriteAllText(markerPath, JsonSerializer.Serialize(marker, JsonOptions));
+        }
+        catch (Exception ex)
+        {
+            WriteUpdateTrace("pending marker update failed: " + ex.Message);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 新版本到了主窗口/托盘就绪阶段：删除 pending-update 标记并清理回滚备份。
+    /// 先删标记（通知仍在等待的更新脚本可以正常收尾），再删备份。
+    /// </summary>
+    public static void ConfirmStartupHealthy(LogService log)
+    {
+        var markerPath = PendingUpdateMarkerPath;
+        if (!File.Exists(markerPath))
+        {
+            return;
+        }
+
+        var marker = TryReadPendingMarker(markerPath);
+        try
+        {
+            File.Delete(markerPath);
+        }
+        catch (Exception ex)
+        {
+            log.Warn("Update", "新版本已启动，但清理待确认更新标记失败：" + ex.Message);
+            return;
+        }
+
+        TryDeleteFile(markerPath + ".tmp");
+        log.Info("Update", $"新版本启动就绪（{CurrentVersion}），已确认更新成功");
+        TryDeleteBackupDirectory(marker?.BackupDirectory, log);
+    }
+
+    private static string PendingUpdateMarkerPath =>
+        Path.Combine(AppPaths.UpdateDirectory, PendingUpdateFileName);
+
+    private static PendingUpdateMarker? TryReadPendingMarker(string path)
+    {
+        try
+        {
+            var json = File.ReadAllText(path);
+            var marker = JsonSerializer.Deserialize<PendingUpdateMarker>(json, JsonOptions);
+            if (marker is null || string.IsNullOrWhiteSpace(marker.BackupDirectory))
+            {
+                WriteUpdateTrace("pending marker invalid: backupDirectory missing");
+                return null;
+            }
+
+            return marker;
+        }
+        catch (Exception ex)
+        {
+            WriteUpdateTrace("pending marker read failed: " + ex.Message);
+            return null;
+        }
+    }
+
+    private static bool TryLaunchRecoveryScript(string markerPath, string appDir, string exe)
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.UpdateDirectory);
+            var scriptPath = Path.Combine(AppPaths.UpdateDirectory, "recover-update.ps1");
+            File.WriteAllText(scriptPath, RecoverScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = AppPaths.UpdateDirectory,
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(scriptPath);
+            psi.ArgumentList.Add("-ParentPid");
+            psi.ArgumentList.Add(Environment.ProcessId.ToString());
+            psi.ArgumentList.Add("-AppDir");
+            psi.ArgumentList.Add(appDir);
+            psi.ArgumentList.Add("-WorkDir");
+            psi.ArgumentList.Add(AppPaths.UpdateDirectory);
+            psi.ArgumentList.Add("-MarkerPath");
+            psi.ArgumentList.Add(markerPath);
+            psi.ArgumentList.Add("-RestartExe");
+            psi.ArgumentList.Add(exe);
+            Process.Start(psi);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            WriteUpdateTrace("recover script start failed: " + ex.Message);
+            return false;
+        }
+    }
+
+    private static bool TryGetSafeBackupDirectory(string? backupDirectory, out string backupFull)
+    {
+        backupFull = string.Empty;
+        if (string.IsNullOrWhiteSpace(backupDirectory))
+        {
+            return false;
+        }
+
+        try
+        {
+            var updateRoot = Path.GetFullPath(AppPaths.UpdateDirectory).TrimEnd(Path.DirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var full = Path.GetFullPath(backupDirectory);
+            if (!full.StartsWith(updateRoot, StringComparison.OrdinalIgnoreCase)
+                || !Directory.Exists(full))
+            {
+                return false;
+            }
+
+            backupFull = full;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void TryDeleteBackupDirectory(string? backupDirectory, LogService? log)
+    {
+        if (!TryGetSafeBackupDirectory(backupDirectory, out var backupFull))
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.Delete(backupFull, recursive: true);
+        }
+        catch (Exception ex)
+        {
+            log?.Warn("Update", "清理更新回滚备份失败：" + ex.Message);
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // 清理辅助文件失败不影响启动
+        }
+    }
+
+    private static void WriteUpdateTrace(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.UpdateDirectory);
+            File.AppendAllText(
+                Path.Combine(AppPaths.UpdateDirectory, "apply.log"),
+                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} app: {message}{Environment.NewLine}",
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+        catch
+        {
+            // 只做尽力记录
+        }
+    }
+
+    private sealed class PendingUpdateMarker
+    {
+        public string TargetVersion { get; set; } = string.Empty;
+
+        public string CreatedAt { get; set; } = string.Empty;
+
+        public string BackupDirectory { get; set; } = string.Empty;
+
+        public string AppDirectory { get; set; } = string.Empty;
+
+        public List<string> Created { get; set; } = new();
+
+        public List<string> BackedUp { get; set; } = new();
+
+        public int Attempts { get; set; }
     }
 
     /// <summary>
@@ -350,6 +608,104 @@ public sealed class UpdateService
         using var sha = SHA256.Create();
         var hash = await sha.ComputeHashAsync(stream, ct).ConfigureAwait(false);
         return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// 完整包更新前，用当前版本与目标版本的官方文件清单求差，得到需要清理的旧文件。
+    /// 任一份清单拿不到就跳过清理（保守，不影响升级本身）；不会碰用户自行放进程序目录的文件。
+    /// </summary>
+    private async Task PrepareFullCleanupAsync(UpdatePlan plan, CancellationToken ct)
+    {
+        plan.FullDeletePaths.Clear();
+        try
+        {
+            var oldManifest = await TryDownloadManifestAsync(plan.CurrentVersion, ct).ConfigureAwait(false);
+            if (oldManifest is null)
+            {
+                _log.Warn("Update", "缺少当前版本的文件清单，完整包更新将跳过旧文件清理");
+                return;
+            }
+
+            var newManifest = await TryDownloadManifestAsync(plan.Version, ct).ConfigureAwait(false);
+            if (newManifest is null)
+            {
+                _log.Warn("Update", "缺少目标版本的文件清单，完整包更新将跳过旧文件清理");
+                return;
+            }
+
+            var keep = new HashSet<string>(
+                (newManifest.Files ?? new List<PatchFileInfo>())
+                    .Select(f => NormalizeEntryName(f.Path))
+                    .Where(p => p.Length > 0),
+                StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in oldManifest.Files ?? new List<PatchFileInfo>())
+            {
+                var rel = NormalizeEntryName(file.Path);
+                if (rel.Length == 0 || !IsSafeRelativePath(rel) || keep.Contains(rel) || !seen.Add(rel))
+                {
+                    continue;
+                }
+
+                plan.FullDeletePaths.Add(rel);
+            }
+
+            if (plan.FullDeletePaths.Count > 0)
+            {
+                _log.Info("Update", $"完整包更新将清理 {plan.FullDeletePaths.Count} 个旧文件");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log.Warn("Update", "计算旧文件清理清单失败，完整包更新将跳过清理：" + ex.Message);
+            plan.FullDeletePaths.Clear();
+        }
+    }
+
+    /// <summary>下载并解析指定版本 Release 里的 <c>manifest-vX.Y.Z.json</c>；失败返回 null（仅告警，不阻断升级）。</summary>
+    private async Task<ReleaseManifest?> TryDownloadManifestAsync(string version, CancellationToken ct)
+    {
+        var tag = "v" + version;
+        var url = ResolveUrl(
+            $"{DownloadBase}/{Uri.EscapeDataString(tag)}/manifest-v{Uri.EscapeDataString(version)}.json",
+            MirrorUrl);
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            using var response = await _http.GetAsync(url, timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _log.Warn("Update", $"文件清单不可用：{version}（HTTP {(int)response.StatusCode}）");
+                return null;
+            }
+
+            var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            var manifest = JsonSerializer.Deserialize<ReleaseManifest>(json, JsonOptions);
+            if (manifest is null
+                || string.IsNullOrWhiteSpace(manifest.Version)
+                || !string.Equals(manifest.Version.Trim(), version, StringComparison.OrdinalIgnoreCase))
+            {
+                _log.Warn("Update", $"文件清单版本不匹配：{version}");
+                return null;
+            }
+
+            return manifest;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _log.Warn("Update", $"读取文件清单超时：{version}");
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.Warn("Update", $"读取文件清单失败：{version}（{ex.Message}）");
+            return null;
+        }
     }
 
     private static void ValidatePatchPackage(string zipPath, UpdatePlan plan)
@@ -496,7 +852,9 @@ public sealed class UpdateService
         [string]$WorkDir,
         [string]$Package,
         [string]$Mode,
-        [string]$RestartExe
+        [string]$RestartExe,
+        [string]$DeleteList = '',
+        [string]$TargetVersion = ''
     )
 
     $ErrorActionPreference = 'Stop'
@@ -531,12 +889,65 @@ public sealed class UpdateService
         return $full
     }
 
+    function Write-PendingMarker([string]$markerPath, [string]$targetVersion, [string]$backupDir, [string]$appDir, $createdList, $backedUpList, [int]$attempts) {
+        $marker = [ordered]@{
+            targetVersion = $targetVersion
+            createdAt = (Get-Date).ToString('o')
+            backupDirectory = $backupDir
+            appDirectory = $appDir
+            created = @($createdList)
+            backedUp = @($backedUpList)
+            attempts = $attempts
+        }
+        $temp = $markerPath + '.tmp'
+        $marker | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $temp -Encoding UTF8
+        Move-Item -LiteralPath $temp -Destination $markerPath -Force
+    }
+
+    function Restore-Backup([string]$appDir, [string]$backupDir, $createdList, $backedUpList) {
+        foreach ($rel in @($createdList)) {
+            if (-not (Test-SafeRelativePath ([string]$rel))) { continue }
+            for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                try {
+                    $dest = Resolve-TargetPath $appDir ([string]$rel)
+                    if (Test-Path -LiteralPath $dest -PathType Leaf) {
+                        Remove-Item -LiteralPath $dest -Force -ErrorAction Stop
+                    }
+                    break
+                } catch {
+                    if ($attempt -eq 2) { Write-UpdateLog ("restore remove failed: " + $rel + " " + $_.Exception.Message) }
+                    else { Start-Sleep -Milliseconds 300 }
+                }
+            }
+        }
+        foreach ($rel in @($backedUpList)) {
+            if (-not (Test-SafeRelativePath ([string]$rel))) { continue }
+            for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                try {
+                    $src = Resolve-TargetPath $backupDir ([string]$rel)
+                    $dest = Resolve-TargetPath $appDir ([string]$rel)
+                    if (Test-Path -LiteralPath $src -PathType Leaf) {
+                        $destDir = Split-Path -Parent $dest
+                        if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+                        Copy-Item -LiteralPath $src -Destination $dest -Force -ErrorAction Stop
+                    }
+                    break
+                } catch {
+                    if ($attempt -eq 2) { Write-UpdateLog ("restore copy failed: " + $rel + " " + $_.Exception.Message) }
+                    else { Start-Sleep -Milliseconds 300 }
+                }
+            }
+        }
+    }
+
     $appDirFull = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
     $workDirFull = [IO.Path]::GetFullPath($WorkDir).TrimEnd('\')
     $staging = Join-Path $workDirFull ("staging-" + [Guid]::NewGuid().ToString('N'))
     $backup = Join-Path $workDirFull ("backup-" + [Guid]::NewGuid().ToString('N'))
+    $pendingMarker = Join-Path $workDirFull 'pending-update.json'
     $created = New-Object System.Collections.Generic.List[string]
     $backedUp = New-Object System.Collections.Generic.List[string]
+    $restartProc = $null
 
     try {
         Write-UpdateLog ("start mode=$Mode package=$Package")
@@ -593,8 +1004,24 @@ public sealed class UpdateService
             }
         }
 
+        if ($Mode -ne 'patch' -and -not [string]::IsNullOrWhiteSpace($DeleteList) -and (Test-Path -LiteralPath $DeleteList -PathType Leaf)) {
+            $deleteManifest = Get-Content -LiteralPath $DeleteList -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($d in @($deleteManifest.delete)) {
+                $rel = [string]$d
+                if ([string]::IsNullOrWhiteSpace($rel)) { continue }
+                if (-not (Test-SafeRelativePath $rel)) { throw "Unsafe delete path: $rel" }
+                $deletePaths.Add($rel)
+            }
+        }
+
+        $targetSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($item in $targets) {
+            [void]$targetSet.Add(([string]$item.Relative).Replace('\', '/'))
+        }
+
         New-Item -ItemType Directory -Force -Path $backup | Out-Null
 
+        # 先完整备份所有会被覆盖或删除的文件，再写 pending 标记，最后才真正改动程序目录。
         foreach ($item in $targets) {
             $dest = Resolve-TargetPath $appDirFull ($item.Relative.Replace('/', '\'))
             if (Test-Path -LiteralPath $dest -PathType Leaf) {
@@ -606,47 +1033,88 @@ public sealed class UpdateService
             } else {
                 $created.Add($item.Relative)
             }
+        }
+
+        foreach ($rel in $deletePaths) {
+            $normalized = $rel.Replace('\', '/')
+            if ($targetSet.Contains($normalized)) {
+                Write-UpdateLog ("skip delete (in package): " + $rel)
+                continue
+            }
+            $dest = Resolve-TargetPath $appDirFull ($normalized.Replace('/', '\'))
+            if (Test-Path -LiteralPath $dest -PathType Leaf) {
+                $backupDest = Resolve-TargetPath $backup ($normalized.Replace('/', '\'))
+                $backupDir = Split-Path -Parent $backupDest
+                if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Force -Path $backupDir | Out-Null }
+                Copy-Item -LiteralPath $dest -Destination $backupDest -Force
+                if (-not $backedUp.Contains($rel)) { $backedUp.Add($rel) }
+            }
+        }
+
+        Write-PendingMarker $pendingMarker $TargetVersion $backup $appDirFull $created $backedUp 0
+        Write-UpdateLog "pending marker written; applying files"
+
+        foreach ($item in $targets) {
+            $dest = Resolve-TargetPath $appDirFull ($item.Relative.Replace('/', '\'))
             $destDir = Split-Path -Parent $dest
             if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
             Copy-Item -LiteralPath $item.Source -Destination $dest -Force
         }
 
         foreach ($rel in $deletePaths) {
-            $dest = Resolve-TargetPath $appDirFull ($rel.Replace('/', '\'))
+            $normalized = $rel.Replace('\', '/')
+            if ($targetSet.Contains($normalized)) { continue }
+            $dest = Resolve-TargetPath $appDirFull ($normalized.Replace('/', '\'))
             if (Test-Path -LiteralPath $dest -PathType Leaf) {
-                $backupDest = Resolve-TargetPath $backup ($rel.Replace('/', '\'))
-                $backupDir = Split-Path -Parent $backupDest
-                if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Force -Path $backupDir | Out-Null }
-                Copy-Item -LiteralPath $dest -Destination $backupDest -Force
-                $backedUp.Add($rel)
                 Remove-Item -LiteralPath $dest -Force
             }
         }
 
-        Write-UpdateLog "success"
+        Write-UpdateLog "files applied; waiting for startup health check"
         try { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+
+        if (-not (Test-Path -LiteralPath $RestartExe)) { throw "Restart executable not found: $RestartExe" }
+        $restartProc = Start-Process -FilePath $RestartExe -WorkingDirectory $appDirFull -PassThru
+        if ($null -eq $restartProc) { throw 'Failed to start updated app' }
+
+        $deadline = (Get-Date).AddSeconds(30)
+        $healthy = $false
+        while ((Get-Date) -lt $deadline) {
+            if (-not (Test-Path -LiteralPath $pendingMarker)) {
+                $healthy = $true
+                break
+            }
+            try {
+                if ($restartProc.HasExited) { break }
+            } catch {
+                if (-not (Get-Process -Id $restartProc.Id -ErrorAction SilentlyContinue)) { break }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+
+        if (-not $healthy) {
+            $state = 'timeout'
+            try {
+                if ($restartProc.HasExited) { $state = "exited(code=$($restartProc.ExitCode))" }
+            } catch { }
+            throw "Startup health check failed: $state"
+        }
+
+        Write-UpdateLog "startup health check passed"
         try { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue } catch { }
         try { Remove-Item -LiteralPath $Package -Force -ErrorAction SilentlyContinue } catch { }
     } catch {
         $err = $_.Exception.Message
         Write-UpdateLog ("failed: " + $err)
-        foreach ($rel in $created) {
-            try {
-                $dest = Resolve-TargetPath $appDirFull ($rel.Replace('/', '\'))
-                if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue }
-            } catch { }
-        }
-        foreach ($rel in $backedUp) {
-            try {
-                $src = Resolve-TargetPath $backup ($rel.Replace('/', '\'))
-                $dest = Resolve-TargetPath $appDirFull ($rel.Replace('/', '\'))
-                if (Test-Path -LiteralPath $src) {
-                    $destDir = Split-Path -Parent $dest
-                    if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
-                    Copy-Item -LiteralPath $src -Destination $dest -Force
-                }
-            } catch { }
-        }
+        try {
+            if ($null -ne $restartProc) {
+                Stop-Process -Id $restartProc.Id -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Milliseconds 500
+            }
+        } catch { }
+        Restore-Backup $appDirFull $backup $created $backedUp
+        try { Remove-Item -LiteralPath $pendingMarker -Force -ErrorAction SilentlyContinue } catch { }
+        try { Remove-Item -LiteralPath ($pendingMarker + '.tmp') -Force -ErrorAction SilentlyContinue } catch { }
         try { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue } catch { }
         try { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue } catch { }
     }
@@ -656,5 +1124,129 @@ public sealed class UpdateService
             Start-Process -FilePath $RestartExe -WorkingDirectory $appDirFull
         }
     } catch { Write-UpdateLog ("restart failed: " + $_.Exception.Message) }
+    """;
+
+    private const string RecoverScript = """
+    param(
+        [int]$ParentPid,
+        [string]$AppDir,
+        [string]$WorkDir,
+        [string]$MarkerPath,
+        [string]$RestartExe
+    )
+
+    $ErrorActionPreference = 'Stop'
+
+    function Write-UpdateLog([string]$message) {
+        try {
+            New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+            Add-Content -LiteralPath (Join-Path $WorkDir 'apply.log') -Value ("{0} {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $message) -Encoding UTF8
+        } catch { }
+    }
+
+    function Test-SafeRelativePath([string]$path) {
+        if ([string]::IsNullOrWhiteSpace($path)) { return $false }
+        if ($path.StartsWith('/') -or [IO.Path]::IsPathRooted($path)) { return $false }
+        if ($path.Contains(':')) { return $false }
+        $segments = $path.Replace('\', '/').Split('/')
+        foreach ($seg in $segments) {
+            if ($seg -eq '' -or $seg -eq '.' -or $seg -eq '..') { return $false }
+        }
+        $first = $segments[0]
+        if ($first.Equals('data', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+        return $true
+    }
+
+    function Resolve-TargetPath([string]$root, [string]$relative) {
+        $normalized = $relative.Replace('/', '\')
+        $full = [IO.Path]::GetFullPath((Join-Path $root $normalized))
+        $rootFull = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+        if (-not $full.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unsafe path: $relative"
+        }
+        return $full
+    }
+
+    $appDirFull = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
+    $workDirFull = [IO.Path]::GetFullPath($WorkDir).TrimEnd('\')
+    $shouldRestart = $false
+
+    try {
+        Wait-Process -Id $ParentPid -Timeout 45 -ErrorAction SilentlyContinue
+    } catch { }
+    Start-Sleep -Milliseconds 500
+
+    try {
+        Write-UpdateLog ("recover start marker=" + $MarkerPath)
+        if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf)) {
+            Write-UpdateLog "recover skipped: marker not found"
+            $shouldRestart = $true
+        } else {
+            $marker = Get-Content -LiteralPath $MarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $backupDir = [string]$marker.backupDirectory
+            if ([string]::IsNullOrWhiteSpace($backupDir)) { throw 'backupDirectory missing in marker' }
+            $backupFull = [IO.Path]::GetFullPath($backupDir).TrimEnd('\')
+            $workRootFull = $workDirFull + '\'
+            if (-not ($backupFull + '\').StartsWith($workRootFull, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Unsafe backup path: $backupDir"
+            }
+            if (-not (Test-Path -LiteralPath $backupFull -PathType Container)) {
+                throw "Backup not found: $backupFull"
+            }
+
+            foreach ($rel in @($marker.created)) {
+                $r = [string]$rel
+                if (-not (Test-SafeRelativePath $r)) { continue }
+                for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                    try {
+                        $dest = Resolve-TargetPath $appDirFull ($r.Replace('/', '\'))
+                        if (Test-Path -LiteralPath $dest -PathType Leaf) {
+                            Remove-Item -LiteralPath $dest -Force -ErrorAction Stop
+                        }
+                        break
+                    } catch {
+                        if ($attempt -eq 2) { Write-UpdateLog ("recover remove failed: " + $r + " " + $_.Exception.Message) }
+                        else { Start-Sleep -Milliseconds 300 }
+                    }
+                }
+            }
+
+            foreach ($rel in @($marker.backedUp)) {
+                $r = [string]$rel
+                if (-not (Test-SafeRelativePath $r)) { continue }
+                for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                    try {
+                        $src = Resolve-TargetPath $backupFull ($r.Replace('/', '\'))
+                        $dest = Resolve-TargetPath $appDirFull ($r.Replace('/', '\'))
+                        if (Test-Path -LiteralPath $src -PathType Leaf) {
+                            $destDir = Split-Path -Parent $dest
+                            if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+                            Copy-Item -LiteralPath $src -Destination $dest -Force -ErrorAction Stop
+                        }
+                        break
+                    } catch {
+                        if ($attempt -eq 2) { Write-UpdateLog ("recover copy failed: " + $r + " " + $_.Exception.Message) }
+                        else { Start-Sleep -Milliseconds 300 }
+                    }
+                }
+            }
+
+            try { Remove-Item -LiteralPath $MarkerPath -Force -ErrorAction SilentlyContinue } catch { }
+            try { Remove-Item -LiteralPath ($MarkerPath + '.tmp') -Force -ErrorAction SilentlyContinue } catch { }
+            try { Remove-Item -LiteralPath $backupFull -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+            Write-UpdateLog "recover success"
+            $shouldRestart = $true
+        }
+    } catch {
+        Write-UpdateLog ("recover failed: " + $_.Exception.Message)
+    }
+
+    if ($shouldRestart) {
+        try {
+            if (Test-Path -LiteralPath $RestartExe) {
+                Start-Process -FilePath $RestartExe -WorkingDirectory $appDirFull
+            }
+        } catch { Write-UpdateLog ("recover restart failed: " + $_.Exception.Message) }
+    }
     """;
 }

@@ -8,10 +8,10 @@ namespace OHelper.Wpf.Hosting;
 /// 通知图标的瘦身 + 去重。
 ///
 /// <para>手机推来的 <c>largeIconByteStr</c> 是原始 PNG，几百 KB 的图不少见；
-/// 通知中心又保留最近 200 条，每条都挂着各自的 byte[]，光是图标就能吃掉几十 MB。
+/// 通知中心现在最多保留 3000 条（含启动加载的加密记录），每条都挂着各自的 byte[]，光是图标就能吃掉几十 MB。
 /// 而我们实际只按 20~34 DIP 画（96px 解码已经够清晰）。</para>
 ///
-/// <para>做法：按「应用」缓存一份缩到 96px 的 PNG，同一个应用的 200 条通知共享同一个
+/// <para>做法：按「应用」缓存一份缩到 96px 的 PNG，同一个应用的 3000 条通知共享同一个
 /// byte[]；原图超过 8KB 的先解码、等比缩小再重编码，通常从几百 KB 降到几 KB。</para>
 ///
 /// <para>线程：调用点在网络线程上也安全 —— BitmapFrame/TransformedBitmap 都是 Freezable，
