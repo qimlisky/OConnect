@@ -109,7 +109,7 @@ public sealed class DeviceInfo : ObservableObject
             if (SetProperty(ref _port, value))
             {
                 OnPropertyChanged(nameof(EndpointText));
-                // CanConnect / NeedPhoneAction 依赖 SupportsLanHttp / CanDialOnet，而它们看 Port
+                // CanConnect / NeedPhoneAction 依赖 CanDialOnet，而它看 Port
                 OnPropertyChanged(nameof(CanConnect));
                 OnPropertyChanged(nameof(NeedPhoneAction));
             }
@@ -249,7 +249,7 @@ public sealed class DeviceInfo : ObservableObject
     public bool IsConnected => State == DeviceState.Connected;
 
     /// <summary>
-    /// 是否为可由 PC 主动拨号的 ONet/SCP 手机设备（10152 是 ONet 控制口，不是 LAN HTTP）。
+    /// 是否为可由 PC 主动拨号的 ONet/SCP 手机设备（10152 是 ONet 控制口）。
     /// </summary>
     public bool CanDialOnet =>
         Port > 0
@@ -257,11 +257,9 @@ public sealed class DeviceInfo : ObservableObject
             || string.Equals(ServiceType, "scp.device", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// 这一行该不该显示「连接」按钮：能由我们拨过去（LAN HTTP 或 ONet/SCP 10152）**且**当前没连上。
-    /// <para>手机 10152 不是 LAN HTTP（<see cref="SupportsLanHttp"/> 为 false），但 PC 可以主动拨
-    /// ONet 10152；以前这里只看 SupportsLanHttp，手机卡片被误判成「等待手机发起」且没有连接按钮。</para>
+    /// 这一行该不该显示「连接」按钮：能由我们拨过去（ONet/SCP 10152）**且**当前没连上。
     /// </summary>
-    public bool CanConnect => (SupportsLanHttp || CanDialOnet) && !IsConnected;
+    public bool CanConnect => CanDialOnet && !IsConnected;
 
     /// <summary>
     /// 这一行该不该显示「等手机发起」：确实不能由 PC 主动拨过去、且还没连上。
@@ -317,32 +315,6 @@ public sealed class DeviceInfo : ObservableObject
     public string EndpointKey => $"{Address}:{Port}";
 
     public string BaseUrl => $"http://{Address}:{Port}/";
-
-    /// <summary>
-    /// 能不能用本项目的局域网 HTTP 协议访问它。
-    /// <para>[!] 2026-11-27 实证：手机 10152 是 ONet 控制口，不是 HTTP。
-    /// <c>http://手机:10152/api/files</c> 实测 5 秒超时，8080 返回 404；
-    /// 手机文件浏览/下载只能走 OPPO 官方 <c>file.*</c>（DataBus 46999），
-    /// 不能把手机当成 LAN HTTP 对端。这个属性同时决定文件页走 LAN 还是 OPPO 模式，
-    /// 所以手机必须为 false。</para>
-    /// <para>上传能力单独看 <see cref="SupportsDirectUpload"/>，不要再用这个属性拦上传。</para>
-    /// </summary>
-    public bool SupportsLanHttp =>
-        Port > 0
-        && !IsPhone
-        && !string.Equals(ServiceType, "scp.device", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// 能不能用本项目的 <c>POST /api/upload</c> 直接发文件。
-    /// 只对 LAN HTTP 对端（PC / 自建服务）成立；手机 10152（ONet 控制口）和
-    /// 手机 8080（OShare 控制面）都没有这个端点，TCP 能连上但永远等不到 HTTP 响应，
-    /// 任务会停在 0%。这里只拦上传，不影响手机走官方 <c>file.*</c> 浏览/下载。
-    /// </summary>
-    public bool SupportsDirectUpload =>
-        SupportsLanHttp
-        && !IsPhone
-        && Port != 10152
-        && Port != 8080;
 
     /// <summary>「刚刚 / 12 分钟前 / 3 小时前 / 10-31 21:20」。</summary>
     private static string Relative(DateTimeOffset when)

@@ -9,7 +9,7 @@ namespace OHelper.Wpf.Hosting;
 
 /// <summary>
 /// 剪贴板同步：PC → 手机走 DataBus(46999) 的 clipboard_data；手机 → PC 收
-/// RemoteClipboardTextReceived；另外保留局域网 HTTP 的 PublishClipboard（对 PC 端）。
+/// RemoteClipboardTextReceived。
 /// 监听用 AddClipboardFormatListener，回调里防抖，避免复制大段文字时连发。
 /// </summary>
 public sealed class ClipboardSyncService : IDisposable
@@ -20,7 +20,6 @@ public sealed class ClipboardSyncService : IDisposable
     public const int MaxClipboardTextChars = 64 * 1024;
 
     private readonly LogService _log;
-    private readonly LanLinkService _lan;
     private readonly OnetChannel _onet;
     private readonly OnetChannel _databus;
     private readonly SettingsService _settings;
@@ -39,11 +38,10 @@ public sealed class ClipboardSyncService : IDisposable
     private bool _suppress;
     private bool _disposed;
 
-    public ClipboardSyncService(LogService log, LanLinkService lan, OnetChannel onet,
+    public ClipboardSyncService(LogService log, OnetChannel onet,
         OnetChannel databus, SettingsService settings)
     {
         _log = log;
-        _lan = lan;
         _onet = onet;
         _databus = databus;
         _settings = settings;
@@ -51,8 +49,6 @@ public sealed class ClipboardSyncService : IDisposable
         _databus.RemoteClipboardTextReceived += OnRemoteClipboard;
         _onet.RemoteClipboardTextReceived += OnRemoteClipboard;
         _databus.DataBusReady += OnDataBusReady;
-
-        _lan.ClipboardReceived += (_, text) => ApplyRemote(text, "局域网 HTTP");
     }
 
     public bool Enabled => _settings.Current.EnableClipboardSync;
@@ -193,28 +189,6 @@ public sealed class ClipboardSyncService : IDisposable
             catch (Exception ex)
             {
                 _log.Exception("Clipboard", ex, "通过 DataBus 推送剪贴板失败");
-            }
-
-            try
-            {
-                _lan.PublishClipboard(text);
-            }
-            catch (Exception ex)
-            {
-                _log.Warn("Clipboard", "写局域网剪贴板缓存失败：" + ex.Message);
-            }
-
-            var device = AppHost.Current.Devices.All.FirstOrDefault(d => d.IsConnected);
-            if (device is { SupportsLanHttp: true })
-            {
-                try
-                {
-                    sent |= await _lan.PushClipboardAsync(device.BaseUrl, text);
-                }
-                catch (Exception ex)
-                {
-                    _log.Warn("Clipboard", "HTTP 推送剪贴板失败：" + ex.Message);
-                }
             }
 
             if (!sent)

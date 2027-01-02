@@ -58,7 +58,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         LogCategories = new ObservableCollection<LogCategoryOption>(
         [
             new("ONet", "ONet（官方局域网通道，日志很大）", this),
-            new("Lan", "Lan（本机 HTTP 服务）", this),
             new("Discovery", "Discovery（mDNS / SSDP / 广播）", this),
             new("ODMF", "ODMF（投屏协商与信令明细）", this),
             new("Cast", "Cast（投屏握手与画面）", this),
@@ -112,33 +111,9 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
         EarbudsHost.Current.AutoDetectChanged += _ => OnPropertyChanged(nameof(AutoScanEarbuds));
 
-        OpenSharedFolderCommand = new RelayCommand(() => OpenFolder(S.SharedFolder));
         OpenDownloadFolderCommand = new RelayCommand(() => OpenFolder(S.DownloadFolder));
         OpenConfigFolderCommand = new RelayCommand(() => OpenFolder(CoreAppPaths.ConfigDirectory));
         OpenLogFolderCommand = new RelayCommand(() => OpenFolder(CoreAppPaths.LogDirectory));
-        RestartLanCommand = new RelayCommand(async () =>
-        {
-            try
-            {
-                await _host.Lan.StopAsync();
-                if (!S.AllowLanAccess)
-                {
-                    // 关着的时候只停不启，避免「点一下重启」把无校验的端口又拉起来。
-                    _host.Log.Info("Settings", "局域网访问已关闭，仅停止服务，不再监听");
-                }
-                else
-                {
-                    _host.Lan.Start();
-                    _host.Log.Info("Settings", $"局域网服务已按新端口重启：{_host.Lan.Port}");
-                }
-            }
-            catch (Exception ex)
-            {
-                _host.Log.Exception("Settings", ex, "重启局域网服务失败");
-            }
-
-            RefreshDiagnostics();
-        });
         RefreshDiagnosticsCommand = new RelayCommand(RefreshDiagnostics);
         RefreshPortsCommand = new RelayCommand(RefreshPorts);
         KillAllPortOwnersCommand = new RelayCommand(KillAllPortOwners);
@@ -427,12 +402,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     // ── 文件与传输 ───────────────────────────────────────────────────────
 
-    public string SharedFolder
-    {
-        get => S.SharedFolder;
-        set => Save(s => s.SharedFolder = NormalizeFolder(value, s.SharedFolder));
-    }
-
     public string DownloadFolder
     {
         get => S.DownloadFolder;
@@ -461,57 +430,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
             OnPropertyChanged(nameof(EnableSendToMenu));
         }
-    }
-
-    /// <summary>
-    /// 局域网 HTTP（47600）没有身份校验，是本程序唯一「任何人都能读写」的入口。
-    /// 功能目前整体停用（<see cref="OHelper.Core.Net.LanLinkService.FeatureEnabled"/> 为 false）：
-    /// 这里永远返回 false，忽略任何开启请求，并确保服务已停止。
-    /// </summary>
-    public bool AllowLanAccess
-    {
-        get => false;
-        set
-        {
-            if (S.AllowLanAccess)
-            {
-                Save(s => s.AllowLanAccess = false);
-            }
-
-            _ = ApplyLanAccessAsync(false);
-            OnPropertyChanged(nameof(AllowLanAccess));
-        }
-    }
-
-    private async Task ApplyLanAccessAsync(bool on)
-    {
-        try
-        {
-            if (on && OHelper.Core.Net.LanLinkService.FeatureEnabled)
-            {
-                if (!_host.Lan.IsRunning)
-                {
-                    _host.Lan.Start();
-                }
-
-                _host.Log.Info("Settings", $"已开启局域网访问：{_host.Lan.PrimaryUrl}");
-            }
-            else
-            {
-                await _host.Lan.StopAsync();
-                _host.Log.Info("Settings", "局域网 HTTP 功能已停用/关闭：HTTP 端口不再监听");
-            }
-        }
-        catch (Exception ex)
-        {
-            _host.Log.Exception("Settings", ex, "切换局域网访问失败");
-        }
-    }
-
-    public int LanPort
-    {
-        get => S.LanPort;
-        set => Save(s => s.LanPort = value is >= 0 and <= 65535 ? value : 47600);
     }
 
     // ── 剪贴板 ───────────────────────────────────────────────────────────
@@ -929,7 +847,6 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     {
         _diagnosticText = string.Join(Environment.NewLine,
         [
-            $"局域网服务：{(_host.Lan.IsRunning ? "运行中" : "未运行")} · 端口 {_host.Lan.Port} · {_host.Lan.PrimaryUrl}",
             $"adb：{(_host.Adb.IsAvailable ? _host.Adb.AdbPath : "未找到（只影响 scrcpy / 设备列表）")}",
             $"稳定：{StabilityGuard.Describe()}",
             $"配置：{CoreAppPaths.ConfigDirectory}",
@@ -1028,11 +945,9 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     // ── 命令 ─────────────────────────────────────────────────────────────
 
-    public RelayCommand OpenSharedFolderCommand { get; }
     public RelayCommand OpenDownloadFolderCommand { get; }
     public RelayCommand OpenConfigFolderCommand { get; }
     public RelayCommand OpenLogFolderCommand { get; }
-    public RelayCommand RestartLanCommand { get; }
     public RelayCommand RefreshDiagnosticsCommand { get; }
     public RelayCommand RefreshPortsCommand { get; }
     public RelayCommand KillAllPortOwnersCommand { get; }

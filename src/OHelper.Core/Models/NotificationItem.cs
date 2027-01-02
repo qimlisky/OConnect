@@ -79,7 +79,7 @@ public sealed class NotificationItem
 
 /// <summary>
 /// 通知中心：接收手机侧推送来的通知，保留最近 N 条供 UI 展示。
-/// 手机端推送走局域网 HTTP（见 LanLinkService 的 /api/notification），不经过任何云服务。
+/// 手机端推送走官方数据通道，不经过任何云服务。
 /// </summary>
 public sealed class NotificationCenter
 {

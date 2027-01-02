@@ -326,7 +326,7 @@ public sealed class DeviceStore
         return id.StartsWith("manual-", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
     }
 
-    /// <summary>手动添加的设备（IP 可直接填，端口默认走局域网服务端口）。</summary>
+    /// <summary>手动添加的设备（IP 可直接填，默认端口 10152 走手机 ONet）。</summary>
     public DeviceInfo AddManual(string address, int port, string? name = null)
     {
         var device = new DeviceInfo

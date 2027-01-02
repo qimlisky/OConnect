@@ -298,9 +298,6 @@ public static class AppPaths
     public static string LegacyDownloadDirectory { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "OHelper");
 
-    /// <summary>默认共享目录（手机/对端通过局域网页面访问这里）</summary>
-    public static string SharedDirectory { get; } = EnsureDirectory(Path.Combine(Root, "shared"));
-
     public static string SettingsFile => Path.Combine(ConfigDirectory, "settings.json");
 
     public static string DevicesFile => Path.Combine(ConfigDirectory, "devices.json");

@@ -1,20 +1,18 @@
 using System.Collections.ObjectModel;
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
 using OHelper.Core.Devices;
 using OHelper.Core.Infrastructure;
 using OHelper.Core.Models;
+using OHelper.Core.Net;
 using OHelper.Wpf.Hosting;
 
 namespace OHelper.Wpf.ViewModels;
 
 /// <summary>
-/// 设备页视图模型：设备列表来自 DeviceStore / DeviceDiscoveryService，
-/// 本机一行来自 Settings（设备名）与 LanLinkService（端口 / 运行状态）。
+/// 设备页视图模型：设备列表来自 DeviceStore / DeviceDiscoveryService。
 ///
 /// <para>性能约束（2026-12-13 用户反馈"点快了会卡"）：发现过程会在几百毫秒内
 /// 抛出一串 DeviceFound / Changed / StatusChanged，逐条刷新整页会让 UI 排队刷不完。
@@ -52,7 +50,6 @@ public sealed class DeviceListViewModel : ObservableObject
             async () => await ToggleSearchAsync(), () => !_busy);
         RefreshCommand = _refreshCommand = new RelayCommand(
             async () => await RefreshAsync(), () => !_busy);
-        CopyAddressCommand = new RelayCommand(CopyAddress);
         ConnectCommand = new RelayCommand(Connect);
         CopyDeviceAddressCommand = new RelayCommand(CopyDeviceAddress);
         ForgetCommand = new RelayCommand(Forget);
@@ -71,16 +68,6 @@ public sealed class DeviceListViewModel : ObservableObject
     private string _manualAddress = string.Empty;
 
     public ObservableCollection<DeviceInfo> Devices { get; } = new();
-
-    // ── 本机一行 ─────────────────────────────────────────────────────────
-
-    public string LocalName => string.IsNullOrWhiteSpace(_host.Settings.Current.DeviceName)
-        ? Environment.MachineName
-        : _host.Settings.Current.DeviceName;
-
-    public string LocalAddress => $"{LocalIp()}:{_host.Lan.Port}";
-
-    public string ServiceStateText => _host.Lan.IsRunning ? "局域网服务运行中" : "局域网服务未运行";
 
     // ── 搜索 ────────────────────────────────────────────────────────────
 
@@ -105,7 +92,7 @@ public sealed class DeviceListViewModel : ObservableObject
     }
 
     public string StatusText =>
-        $"{DiscoveryHint} · {ServiceStateText} · {Devices.Count} 台设备";
+        $"{DiscoveryHint} · {Devices.Count} 台设备";
 
     // 原版页底有一条错误条，只有操作真失败时才出现
     public string ErrorText => _errorText;
@@ -117,8 +104,6 @@ public sealed class DeviceListViewModel : ObservableObject
     public ICommand ToggleSearchCommand { get; }
 
     public ICommand RefreshCommand { get; }
-
-    public ICommand CopyAddressCommand { get; }
 
     public ICommand ConnectCommand { get; }
 
@@ -192,19 +177,6 @@ public sealed class DeviceListViewModel : ObservableObject
         }
     }
 
-    private void CopyAddress()
-    {
-        try
-        {
-            Clipboard.SetText($"http://{LocalAddress}/");
-            _host.Log.Debug("Device", $"已复制本机地址 http://{LocalAddress}/");
-        }
-        catch (Exception ex)
-        {
-            _host.Log.Exception("Device", ex, "复制地址失败");
-        }
-    }
-
     private void Connect(object? parameter)
     {
         if (parameter is not DeviceInfo device)
@@ -273,7 +245,7 @@ public sealed class DeviceListViewModel : ObservableObject
         }
     }
 
-    /// <summary>手动添加：接受 <c>IP</c> 或 <c>IP:端口</c>，加进设备库后立刻拨一次。</summary>
+    /// <summary>手动添加：接受 <c>IP</c> 或 <c>IP:端口</c>，只填 IP 时按手机 ONet 端口 10152。</summary>
     private void AddManual()
     {
         var raw = ManualAddress.Trim();
@@ -284,7 +256,7 @@ public sealed class DeviceListViewModel : ObservableObject
         }
 
         var address = raw;
-        var port = _host.Settings.Current.LanPort;
+        var port = OnetChannel.DefaultPort;
         var colon = raw.LastIndexOf(':');
         if (colon > 0 && int.TryParse(raw[(colon + 1)..], out var parsedPort))
         {
@@ -401,37 +373,5 @@ public sealed class DeviceListViewModel : ObservableObject
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(DiscoveryHint));
         OnPropertyChanged(nameof(IsSearching));
-        OnPropertyChanged(nameof(LocalAddress));
-        OnPropertyChanged(nameof(ServiceStateText));
-    }
-
-    private static string LocalIp()
-    {
-        try
-        {
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (nic.OperationalStatus != OperationalStatus.Up ||
-                    nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
-                {
-                    continue;
-                }
-
-                foreach (var address in nic.GetIPProperties().UnicastAddresses)
-                {
-                    if (address.Address.AddressFamily == AddressFamily.InterNetwork &&
-                        !IPAddress.IsLoopback(address.Address))
-                    {
-                        return address.Address.ToString();
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // 拿不到就用占位，别让首页崩
-        }
-
-        return "127.0.0.1";
     }
 }

@@ -14,7 +14,7 @@
         外观与启动 → 通知入口 → 连接与设备 → 文件与传输 → 剪贴板 → 数据与日志 → 诊断（收起）→ 关于。
         通知的接收、样式、提示音、存量通知已统一迁到「通知」页，这里只留跳转入口。
         上方常用组为外观/连接/文件；剪贴板、数据、诊断为按需项；关于固定最后。
-        细节项（提示音/弹出时长、日志类别、局域网端口）收进 Expander，首屏只留常动项。
+        细节项（提示音/弹出时长、日志类别）收进 Expander，首屏只留常动项。
         没有实现能力的项禁用并写明原因，不做假开关。
     -->
 
@@ -286,23 +286,10 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 文件与传输：目录是用得最勤的设置；局域网开放有安全含义，说明用危险色 -->
+                <!-- 文件与传输：下载目录与右键发送到 -->
                 <Border x:Name="SectionFiles" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="文件与传输" Style="{StaticResource SectionTitle}" />
-
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="96" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="共享目录" Style="{StaticResource SettingLabel}" />
-                            <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Margin="0,0,12,0"
-                                     Text="{Binding SharedFolder, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                            <Button Grid.Column="2" Content="打开" Style="{StaticResource GhostButton}"
-                                    Command="{Binding OpenSharedFolderCommand}" />
-                        </Grid>
 
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
@@ -323,41 +310,6 @@
                                   IsChecked="{Binding EnableSendToMenu, Mode=TwoWay}" Margin="0,0,0,6" />
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
                                    Text="默认关闭。开启后，在资源管理器里右键文件或文件夹 → 发送到 → OHelper 发送到手机，即可发给已连接的手机；关闭后自动移除该菜单项。" />
-
-                        <CheckBox Content="允许局域网内其它设备访问（功能已停用）"
-                                  Style="{StaticResource Toggle}" IsEnabled="False"
-                                  IsChecked="{Binding AllowLanAccess, Mode=TwoWay}" Margin="0,0,0,6" />
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                                   Foreground="{DynamicResource DangerBrush}"
-                                   Text="该端口没有密码校验，现已整体停用：本程序不监听局域网 HTTP 端口。手机连接、投屏、文件传输、剪贴板与通知同步不受影响。" />
-
-                        <Expander HorizontalAlignment="Stretch" IsExpanded="False">
-                            <Expander.Header>
-                                <TextBlock Text="高级：局域网服务端口" Style="{StaticResource SettingLabel}" />
-                            </Expander.Header>
-                            <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto"
-                                          HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0"
-                                          PreviewMouseWheel="OnExpandedContentPreviewMouseWheel">
-                                <StackPanel>
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="96" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="端口" Style="{StaticResource SettingLabel}" />
-                                        <TextBox Grid.Column="1" Style="{StaticResource InputBox}" Width="150"
-                                                 HorizontalAlignment="Left" IsEnabled="False"
-                                                 Text="{Binding LanPort, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                                        <Button Grid.Column="2" Content="重启局域网服务"
-                                                Style="{StaticResource GhostButton}" IsEnabled="False"
-                                                Command="{Binding RestartLanCommand}" />
-                                    </Grid>
-                                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                               Text="0 = 由系统分配。改端口后必须重启服务才生效；其它设备要按新端口访问。" />
-                                </StackPanel>
-                            </ScrollViewer>
-                        </Expander>
                     </StackPanel>
                 </Border>
 

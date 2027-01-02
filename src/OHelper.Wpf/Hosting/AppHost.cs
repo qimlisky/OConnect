@@ -19,7 +19,7 @@ namespace OHelper.Wpf.Hosting;
 
 /// <summary>
 /// WPF 侧的装配根。和 WinUI 版的 AppServices 对齐到「手机官方通道」这一层：
-/// 日志 / 设置 / 通知中心 / 局域网 / adb / 设备库 / 设备发现 / scrcpy / 传输管理，
+/// 日志 / 设置 / 通知中心 / adb / 设备库 / 设备发现 / scrcpy / 传输管理，
 /// 外加手机侧的 10152（Onet）、46999（DataBus）、7236（ODMF）三条监听与文件 API。
 /// 投屏走官方 ODMF 链路（和 WinUI 一致）；scrcpy 是独立栏目，不能混用。
 /// </summary>
@@ -61,8 +61,6 @@ public sealed class AppHost : IAsyncDisposable
     private CancellationTokenSource? _noticeWindowCts;
     private int _noticeBacklogCount;
     private bool _hadConnectedDevice;
-
-    public LanLinkService Lan { get; }
 
     public AdbService Adb { get; }
 
@@ -118,7 +116,6 @@ public sealed class AppHost : IAsyncDisposable
         Log.AttachFile(AppPaths.LogDirectory);
 
         Settings = new SettingsService(Log);
-        Lan = new LanLinkService(Log, Settings, Notifications, QueuePhoneNotification);
         Adb = new AdbService(Log);
         Identities = new DeviceIdentityStore(Log);
         Devices = new DeviceStore(Log, Identities);
@@ -172,7 +169,7 @@ public sealed class AppHost : IAsyncDisposable
         Onet.PhoneStartMirrorSeen += onPhoneStartMirror;
         DataBus.PhoneStartMirrorSeen += onPhoneStartMirror;
 
-        Discovery = new DeviceDiscoveryService(Log, Settings, Devices, Lan, Adb)
+        Discovery = new DeviceDiscoveryService(Log, Settings, Devices, Adb)
         {
             Onet = Onet,
             Odmf = Odmf,
@@ -250,7 +247,7 @@ public sealed class AppHost : IAsyncDisposable
         Transfers.OfficialDownloadHandler = RunOfficialDownloadAsync;
         PhoneTransfer.EndpointAnnounced += StartPhoneReceive;
 
-        ClipboardSync = new ClipboardSyncService(Log, Lan, Onet, DataBus, Settings);
+        ClipboardSync = new ClipboardSyncService(Log, Onet, DataBus, Settings);
 
         // 投屏窗口/解码：只接 ODMF 的 VideoAccessUnit，不碰 scrcpy。
         CastSession = new CastSessionHost(Odmf, Log);
@@ -1294,16 +1291,9 @@ public sealed class AppHost : IAsyncDisposable
     /// 调用发生在首次确认之前，所以「允许并记住」的第一次拨号仍是 WLAN。
     /// </summary>
     private int ResolveOutboundLinkType(string rawAddress, string? reportedDeviceId)
-    {
-        if (!OnetCodec.TrustedPeerUsbLinkTypeEnabled)
-        {
-            return OnetCodec.ScpLinkTypeWlan;
-        }
-
-        return IsTrustedPeerForAutoConnect(rawAddress, reportedDeviceId)
+        => IsTrustedPeerForAutoConnect(rawAddress, reportedDeviceId)
             ? OnetCodec.ScpLinkTypeUsb
             : OnetCodec.ScpLinkTypeWlan;
-    }
 
     /// <summary>
     /// 无感连接：PC 主动拨号前的电脑端确认 / 信任判断。
@@ -2744,26 +2734,6 @@ public sealed class AppHost : IAsyncDisposable
         // 进程启动时从 settings.json 灌一次，之后由设置页的滑杆实时改。
         NoticeChime.Volume = NoticeVolume;
 
-        try
-        {
-            // 局域网 HTTP 是这套里唯一没有身份校验的入口：0.0.0.0 监听、
-            // 谁都能浏览/下载/上传共享目录、读写剪贴板、读通知。
-            // 现已由 LanLinkService.FeatureEnabled 整体停用，不论设置里以前是否开过都不监听。
-            if (LanLinkService.FeatureEnabled && Settings.Current.AllowLanAccess)
-            {
-                Lan.Start();
-                Log.Info("Lan", $"局域网服务已启动 · 端口 {Lan.Port} · {Lan.PrimaryUrl}（无密码，仅限可信网络）");
-            }
-            else
-            {
-                Log.Info("Lan", "局域网 HTTP 功能已停用：未监听端口（手机连接与文件传输不受影响）");
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Exception("Lan", ex, "启动局域网服务失败");
-        }
-
         // 手机侧三条监听：10152 信令、46999 DataBus、7236 ODMF。
         // 端口被官方 OPPO 互联 占住时 Core 会每 5s 自己重试绑定，这里只记录一次结果。
         try
@@ -2834,15 +2804,6 @@ public sealed class AppHost : IAsyncDisposable
         try
         {
             await Discovery.StopAsync();
-        }
-        catch
-        {
-            // 退出路径不抛
-        }
-
-        try
-        {
-            await Lan.StopAsync();
         }
         catch
         {

@@ -5,7 +5,7 @@ namespace OHelper.Core.Transfer;
 ///
 /// 注意：<see cref="CanSeek"/> 必须跟随内层 FileStream（返回 true），否则
 /// <c>StreamContent.TryComputeLength</c> 会失败 -> HttpClient 改用
-/// <c>Transfer-Encoding: chunked</c> 发送请求体，而本项目的 HttpMiniServer
+/// <c>Transfer-Encoding: chunked</c> 发送请求体，而对端 HTTP 接口（<c>/api/upload</c>）
 /// 不支持 chunked 请求体（会回 411）。所以这里保持可 Seek 且能报 Length。
 /// </summary>
 internal sealed class ProgressStream : Stream

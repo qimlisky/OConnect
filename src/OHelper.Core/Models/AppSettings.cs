@@ -30,15 +30,6 @@ public sealed class AppSettings
     /// <summary>启动后最小化到托盘（不显示主窗口）。</summary>
     public bool StartMinimized { get; set; }
 
-    /// <summary>局域网服务端口。0 表示由系统分配。</summary>
-    public int LanPort { get; set; } = 47600;
-
-    /// <summary>允许局域网内其它设备访问共享目录。默认关闭：监听后没有账号口令校验，只能由用户在设置里显式开启。</summary>
-    public bool AllowLanAccess { get; set; } = false;
-
-    /// <summary>共享目录（对端/手机可浏览、上传到这里）。</summary>
-    public string SharedFolder { get; set; } = Infrastructure.AppPaths.SharedDirectory;
-
     /// <summary>接收文件的默认保存目录。</summary>
     public string DownloadFolder { get; set; } = Infrastructure.AppPaths.DownloadDirectory;
 
@@ -396,11 +387,6 @@ public sealed class AppSettings
             StartupNoticeMode = 2;
         }
 
-        if (LanPort is < 0 or > 65535)
-        {
-            LanPort = 47600;
-        }
-
         if (WindowWidth < 900)
         {
             WindowWidth = 1180;
@@ -493,11 +479,6 @@ public sealed class AppSettings
         if (string.IsNullOrWhiteSpace(InstanceId))
         {
             InstanceId = Guid.NewGuid().ToString("N");
-        }
-
-        if (string.IsNullOrWhiteSpace(SharedFolder))
-        {
-            SharedFolder = Infrastructure.AppPaths.SharedDirectory;
         }
 
         if (string.IsNullOrWhiteSpace(DownloadFolder))

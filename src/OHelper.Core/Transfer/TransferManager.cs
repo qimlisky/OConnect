@@ -9,8 +9,9 @@ namespace OHelper.Core.Transfer;
 
 /// <summary>
 /// 传输队列：上传/下载、并发控制、暂停/续传、进度与速度统计。
-/// 走的是本项目的局域网 HTTP 通道（见 LanLinkService），不依赖 OPPO 的 OShare 协议，
-/// 因为后者的分片/帧格式在逆向里仍未确定（SPEC 10 §10 待验证清单第 5 项）。
+/// 手机走 OPPO 官方传输处理器（<see cref="OfficialUploadHandler"/> /
+/// <see cref="OfficialDownloadHandler"/>）；非官方对端保留 HTTP <c>/api/upload</c>、
+/// <c>/api/download</c> 路径。
 ///
 /// 线程约定：所有对 <see cref="TransferTask"/> 属性的写入都通过 <see cref="UiThread"/> 回到 UI 线程，
 /// 因为 TransferTask 直接绑定在列表里；后台线程只持有一份本地计数。
