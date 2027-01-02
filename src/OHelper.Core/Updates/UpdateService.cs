@@ -318,6 +318,13 @@ public sealed class UpdateService
             return false;
         }
 
+        if (!TryGetSafeBackupDirectory(marker.BackupDirectory, out _))
+        {
+            WriteUpdateTrace("pending marker backup missing or unsafe; dropping marker");
+            TryDeleteFile(markerPath);
+            return false;
+        }
+
         if (marker.Attempts >= 1)
         {
             var appDir = AppContext.BaseDirectory;
@@ -437,24 +444,43 @@ public sealed class UpdateService
         }
     }
 
-    private static void TryDeleteBackupDirectory(string? backupDirectory, LogService? log)
+    private static bool TryGetSafeBackupDirectory(string? backupDirectory, out string backupFull)
     {
+        backupFull = string.Empty;
         if (string.IsNullOrWhiteSpace(backupDirectory))
         {
-            return;
+            return false;
         }
 
         try
         {
             var updateRoot = Path.GetFullPath(AppPaths.UpdateDirectory).TrimEnd(Path.DirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
-            var backupFull = Path.GetFullPath(backupDirectory);
-            if (!backupFull.StartsWith(updateRoot, StringComparison.OrdinalIgnoreCase)
-                || !Directory.Exists(backupFull))
+            var full = Path.GetFullPath(backupDirectory);
+            if (!full.StartsWith(updateRoot, StringComparison.OrdinalIgnoreCase)
+                || !Directory.Exists(full))
             {
-                return;
+                return false;
             }
 
+            backupFull = full;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void TryDeleteBackupDirectory(string? backupDirectory, LogService? log)
+    {
+        if (!TryGetSafeBackupDirectory(backupDirectory, out var backupFull))
+        {
+            return;
+        }
+
+        try
+        {
             Directory.Delete(backupFull, recursive: true);
         }
         catch (Exception ex)
@@ -881,24 +907,36 @@ public sealed class UpdateService
     function Restore-Backup([string]$appDir, [string]$backupDir, $createdList, $backedUpList) {
         foreach ($rel in @($createdList)) {
             if (-not (Test-SafeRelativePath ([string]$rel))) { continue }
-            try {
-                $dest = Resolve-TargetPath $appDir ([string]$rel)
-                if (Test-Path -LiteralPath $dest -PathType Leaf) {
-                    Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+            for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                try {
+                    $dest = Resolve-TargetPath $appDir ([string]$rel)
+                    if (Test-Path -LiteralPath $dest -PathType Leaf) {
+                        Remove-Item -LiteralPath $dest -Force -ErrorAction Stop
+                    }
+                    break
+                } catch {
+                    if ($attempt -eq 2) { Write-UpdateLog ("restore remove failed: " + $rel + " " + $_.Exception.Message) }
+                    else { Start-Sleep -Milliseconds 300 }
                 }
-            } catch { }
+            }
         }
         foreach ($rel in @($backedUpList)) {
             if (-not (Test-SafeRelativePath ([string]$rel))) { continue }
-            try {
-                $src = Resolve-TargetPath $backupDir ([string]$rel)
-                $dest = Resolve-TargetPath $appDir ([string]$rel)
-                if (Test-Path -LiteralPath $src -PathType Leaf) {
-                    $destDir = Split-Path -Parent $dest
-                    if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
-                    Copy-Item -LiteralPath $src -Destination $dest -Force
+            for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                try {
+                    $src = Resolve-TargetPath $backupDir ([string]$rel)
+                    $dest = Resolve-TargetPath $appDir ([string]$rel)
+                    if (Test-Path -LiteralPath $src -PathType Leaf) {
+                        $destDir = Split-Path -Parent $dest
+                        if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+                        Copy-Item -LiteralPath $src -Destination $dest -Force -ErrorAction Stop
+                    }
+                    break
+                } catch {
+                    if ($attempt -eq 2) { Write-UpdateLog ("restore copy failed: " + $rel + " " + $_.Exception.Message) }
+                    else { Start-Sleep -Milliseconds 300 }
                 }
-            } catch { }
+            }
         }
     }
 
@@ -1159,26 +1197,38 @@ public sealed class UpdateService
             foreach ($rel in @($marker.created)) {
                 $r = [string]$rel
                 if (-not (Test-SafeRelativePath $r)) { continue }
-                try {
-                    $dest = Resolve-TargetPath $appDirFull ($r.Replace('/', '\'))
-                    if (Test-Path -LiteralPath $dest -PathType Leaf) {
-                        Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+                for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                    try {
+                        $dest = Resolve-TargetPath $appDirFull ($r.Replace('/', '\'))
+                        if (Test-Path -LiteralPath $dest -PathType Leaf) {
+                            Remove-Item -LiteralPath $dest -Force -ErrorAction Stop
+                        }
+                        break
+                    } catch {
+                        if ($attempt -eq 2) { Write-UpdateLog ("recover remove failed: " + $r + " " + $_.Exception.Message) }
+                        else { Start-Sleep -Milliseconds 300 }
                     }
-                } catch { }
+                }
             }
 
             foreach ($rel in @($marker.backedUp)) {
                 $r = [string]$rel
                 if (-not (Test-SafeRelativePath $r)) { continue }
-                try {
-                    $src = Resolve-TargetPath $backupFull ($r.Replace('/', '\'))
-                    $dest = Resolve-TargetPath $appDirFull ($r.Replace('/', '\'))
-                    if (Test-Path -LiteralPath $src -PathType Leaf) {
-                        $destDir = Split-Path -Parent $dest
-                        if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
-                        Copy-Item -LiteralPath $src -Destination $dest -Force
+                for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                    try {
+                        $src = Resolve-TargetPath $backupFull ($r.Replace('/', '\'))
+                        $dest = Resolve-TargetPath $appDirFull ($r.Replace('/', '\'))
+                        if (Test-Path -LiteralPath $src -PathType Leaf) {
+                            $destDir = Split-Path -Parent $dest
+                            if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+                            Copy-Item -LiteralPath $src -Destination $dest -Force -ErrorAction Stop
+                        }
+                        break
+                    } catch {
+                        if ($attempt -eq 2) { Write-UpdateLog ("recover copy failed: " + $r + " " + $_.Exception.Message) }
+                        else { Start-Sleep -Milliseconds 300 }
                     }
-                } catch { }
+                }
             }
 
             try { Remove-Item -LiteralPath $MarkerPath -Force -ErrorAction SilentlyContinue } catch { }
