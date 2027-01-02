@@ -190,6 +190,13 @@ public sealed class AppSettings
     /// </summary>
     public List<string> NoticeFilterApps { get; set; } = new();
 
+    /// <summary>
+    /// 「额外记录」的应用（key 同样是包名优先、退化成应用名）。
+    /// 这些应用即使被黑/白名单挡住不提醒，通知内容也会写进通知记录并显示在通知列表里
+    ///（只记录，不弹窗、不响铃）。默认空表。
+    /// </summary>
+    public List<string> NoticeRecordApps { get; set; } = new();
+
     /// <summary>主题：System / Light / Dark。</summary>
     public string Theme { get; set; } = "System";
 
@@ -367,6 +374,17 @@ public sealed class AppSettings
         if (NoticeMutedApps.Count > 0)
         {
             NoticeMutedApps = NoticeMutedApps
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Select(k => k.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        // 额外记录应用：老配置没有这个键 → 空表；同样去空、去重。
+        NoticeRecordApps ??= new();
+        if (NoticeRecordApps.Count > 0)
+        {
+            NoticeRecordApps = NoticeRecordApps
                 .Where(k => !string.IsNullOrWhiteSpace(k))
                 .Select(k => k.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase)

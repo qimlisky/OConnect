@@ -284,6 +284,9 @@ public static class AppPaths
 
     public static string LogDirectory { get; } = EnsureDirectory(Path.Combine(Root, "logs"));
 
+    /// <summary>通知记录目录（加密分段文件 + DPAPI 保护的密钥；不随存储位置迁移，和日志一样）。</summary>
+    public static string NotificationDirectory { get; } = EnsureDirectory(Path.Combine(Root, "notifications"));
+
     /// <summary>更新包、更新脚本、临时解压和回滚备份目录（位于 data\updates，更新时保留）。</summary>
     public static string UpdateDirectory { get; } = EnsureDirectory(Path.Combine(Root, "updates"));
 
