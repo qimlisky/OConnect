@@ -414,7 +414,7 @@
                                       Style="{StaticResource Select}" ItemContainerStyle="{StaticResource SelectItem}"
                                       SelectedIndex="{Binding LogMinLevelIndex, Mode=TwoWay}">
                                 <ComboBoxItem Content="只记错误" />
-                                <ComboBoxItem Content="警告和错误（默认）" />
+                                <ComboBoxItem Content="警告和错误" />
                                 <ComboBoxItem Content="全部（含信息）" />
                                 <ComboBoxItem Content="全部（含调试）" />
                             </ComboBox>

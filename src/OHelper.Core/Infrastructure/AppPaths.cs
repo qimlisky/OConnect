@@ -102,7 +102,8 @@ public static class AppPaths
     }
 
     /// <summary>
-    /// 设置里切换存储位置。**下次启动生效**；切换时会把现有 <c>config\*.json</c> 复制到新位置（不覆盖、不删源）。
+    /// 设置里切换存储位置。**下次启动生效**；切换时会把现有 <c>config\</c> 下的全部文件
+    /// 和 <c>earbuds\config.ini</c> 复制到新位置（不覆盖、不删源）。
     /// </summary>
     public static void SetPreferredStorage(StoragePreference preference)
     {
@@ -175,24 +176,25 @@ public static class AppPaths
     }
 
     /// <summary>
-    /// 把 <paramref name="sourceRoot"/> 下的 <c>config\*.json</c> **复制**到 <paramref name="targetRoot"/>，
-    /// 目标已存在则跳过。不迁日志，也不删源文件 —— 万一回退回去还能用。
+    /// 把 <paramref name="sourceRoot"/> 下的 <c>config\</c> 全部普通文件（跳过原子写的 <c>*.tmp</c>）
+    /// 和 <c>earbuds\config.ini</c> **复制**到 <paramref name="targetRoot"/>，目标已存在则跳过。
+    /// 不迁日志，也不删源文件 —— 万一回退回去还能用。
     /// </summary>
     private static void CopyConfig(string? sourceRoot, string targetRoot)
     {
+        if (sourceRoot is null
+            || string.Equals(
+                Path.GetFullPath(targetRoot).TrimEnd('\\'),
+                Path.GetFullPath(sourceRoot).TrimEnd('\\'),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
         try
         {
-            if (sourceRoot is null)
-            {
-                return;
-            }
-
             var sourceConfig = Path.Combine(sourceRoot, ConfigFolderName);
-            if (!Directory.Exists(sourceConfig)
-                || string.Equals(
-                    Path.GetFullPath(targetRoot).TrimEnd('\\'),
-                    Path.GetFullPath(sourceRoot).TrimEnd('\\'),
-                    StringComparison.OrdinalIgnoreCase))
+            if (!Directory.Exists(sourceConfig))
             {
                 return;
             }
@@ -200,8 +202,14 @@ public static class AppPaths
             var targetConfig = Path.Combine(targetRoot, ConfigFolderName);
             Directory.CreateDirectory(targetConfig);
 
-            foreach (var file in Directory.EnumerateFiles(sourceConfig, "*.json"))
+            // 复制全部普通文件（不只是 *.json）：log-level.txt、迁移标记等也要带过去。
+            foreach (var file in Directory.EnumerateFiles(sourceConfig))
             {
+                if (file.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;   // 原子写残留的临时文件
+                }
+
                 var destination = Path.Combine(targetConfig, Path.GetFileName(file));
                 if (File.Exists(destination))
                 {
@@ -214,6 +222,34 @@ public static class AppPaths
         catch
         {
             // 迁移失败不阻断启动：大不了这次用默认设置
+        }
+
+        CopyEarbudsConfig(sourceRoot, targetRoot);
+    }
+
+    /// <summary>耳机配置不在 <c>config\</c> 下，单独跟着数据根迁移（目标已有则不覆盖）。</summary>
+    private static void CopyEarbudsConfig(string sourceRoot, string targetRoot)
+    {
+        try
+        {
+            var source = Path.Combine(sourceRoot, "earbuds", "config.ini");
+            if (!File.Exists(source))
+            {
+                return;
+            }
+
+            var destination = Path.Combine(targetRoot, "earbuds", "config.ini");
+            if (File.Exists(destination))
+            {
+                return;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(source, destination, overwrite: false);
+        }
+        catch
+        {
+            // 迁移失败不阻断启动
         }
     }
 

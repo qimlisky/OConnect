@@ -1063,10 +1063,10 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         _nextConnectAt[address] = DateTimeOffset.Now.AddSeconds(delaySec);
     }
 
-    /// <summary>OnetChannel 主动拨号 12s 无任何帧（interact hello 等不到 accept）时的回调。</summary>
+    /// <summary>OnetChannel 主动拨号 23s 无任何帧（interact hello 等不到 accept）时的回调。</summary>
     public void OnActiveDialTimeout(string address)
     {
-        NoteDialFailed(address, OnetChannel.DefaultPort, "12s 无 accept");
+        NoteDialFailed(address, OnetChannel.DefaultPort, "23s 无 accept");
     }
 
     /// <summary>OnetChannel 收到对端明确拒绝（accept connection conflict / reject）时的回调：压 60s 不拨。</summary>

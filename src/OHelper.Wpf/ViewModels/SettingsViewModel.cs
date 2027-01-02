@@ -720,7 +720,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public ObservableCollection<LogCategoryOption> LogCategories { get; }
 
     /// <summary>
-    /// 日志级别：0 = 只记错误（默认）/ 1 = 警告和错误 / 2 = 全部 Info / 3 = 连调试都记。
+    /// 日志级别：0 = 只记错误 / 1 = 警告和错误（默认）/ 2 = 全部 Info / 3 = 连调试都记。
     ///
     /// 存在 WPF 自己的 <c>data/config/log-level.txt</c>（见 <see cref="Hosting.LogLevelStore"/>），
     /// 不写 Core 的 settings.json —— 那份和 WinUI 共用，字段语义会打架。

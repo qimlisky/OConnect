@@ -204,7 +204,7 @@ public partial class App : Application
             // 于是 ONet 每帧上万字符的十六进制照写，一天 8~9MB。默认空表 = 不再写 Info。
             _host.Log.Filter.Apply(_host.Settings.Current.LogSaveCategories);
 
-            // 级别已经在 AppHost.Initialize 里落地（默认「只记错误」，见 LogLevelStore），
+            // 级别已经在 AppHost.Initialize 里落地（默认「警告和错误」，见 LogLevelStore），
             // 这里再设一次是为了「用户刚在设置页改过」的场景也不被绕过。
             _host.Log.MinimumLevel = LogLevelStore.Load();
         }
