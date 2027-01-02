@@ -207,6 +207,7 @@ public sealed class UpdateService
             else
             {
                 ValidateFullPackage(temp);
+                await PrepareFullCleanupAsync(plan, ct).ConfigureAwait(false);
             }
 
             File.Move(temp, destination, overwrite: true);
@@ -242,6 +243,16 @@ public sealed class UpdateService
         var scriptPath = Path.Combine(AppPaths.UpdateDirectory, "apply-update.ps1");
         File.WriteAllText(scriptPath, ApplyScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
+        // 完整包模式没有包内删除清单：把「旧版本清单有、新版本清单没有」的文件写给安装脚本清理
+        var deleteListPath = Path.Combine(AppPaths.UpdateDirectory, "full-delete.json");
+        File.WriteAllText(
+            deleteListPath,
+            JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["delete"] = plan.IsPatch ? new List<string>() : plan.FullDeletePaths,
+            }),
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
         var exe = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exe))
         {
@@ -273,6 +284,8 @@ public sealed class UpdateService
         psi.ArgumentList.Add(plan.IsPatch ? "patch" : "full");
         psi.ArgumentList.Add("-RestartExe");
         psi.ArgumentList.Add(exe);
+        psi.ArgumentList.Add("-DeleteList");
+        psi.ArgumentList.Add(deleteListPath);
 
         var process = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动更新脚本");
@@ -350,6 +363,104 @@ public sealed class UpdateService
         using var sha = SHA256.Create();
         var hash = await sha.ComputeHashAsync(stream, ct).ConfigureAwait(false);
         return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// 完整包更新前，用当前版本与目标版本的官方文件清单求差，得到需要清理的旧文件。
+    /// 任一份清单拿不到就跳过清理（保守，不影响升级本身）；不会碰用户自行放进程序目录的文件。
+    /// </summary>
+    private async Task PrepareFullCleanupAsync(UpdatePlan plan, CancellationToken ct)
+    {
+        plan.FullDeletePaths.Clear();
+        try
+        {
+            var oldManifest = await TryDownloadManifestAsync(plan.CurrentVersion, ct).ConfigureAwait(false);
+            if (oldManifest is null)
+            {
+                _log.Warn("Update", "缺少当前版本的文件清单，完整包更新将跳过旧文件清理");
+                return;
+            }
+
+            var newManifest = await TryDownloadManifestAsync(plan.Version, ct).ConfigureAwait(false);
+            if (newManifest is null)
+            {
+                _log.Warn("Update", "缺少目标版本的文件清单，完整包更新将跳过旧文件清理");
+                return;
+            }
+
+            var keep = new HashSet<string>(
+                (newManifest.Files ?? new List<PatchFileInfo>())
+                    .Select(f => NormalizeEntryName(f.Path))
+                    .Where(p => p.Length > 0),
+                StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in oldManifest.Files ?? new List<PatchFileInfo>())
+            {
+                var rel = NormalizeEntryName(file.Path);
+                if (rel.Length == 0 || !IsSafeRelativePath(rel) || keep.Contains(rel) || !seen.Add(rel))
+                {
+                    continue;
+                }
+
+                plan.FullDeletePaths.Add(rel);
+            }
+
+            if (plan.FullDeletePaths.Count > 0)
+            {
+                _log.Info("Update", $"完整包更新将清理 {plan.FullDeletePaths.Count} 个旧文件");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log.Warn("Update", "计算旧文件清理清单失败，完整包更新将跳过清理：" + ex.Message);
+            plan.FullDeletePaths.Clear();
+        }
+    }
+
+    /// <summary>下载并解析指定版本 Release 里的 <c>manifest-vX.Y.Z.json</c>；失败返回 null（仅告警，不阻断升级）。</summary>
+    private async Task<ReleaseManifest?> TryDownloadManifestAsync(string version, CancellationToken ct)
+    {
+        var tag = "v" + version;
+        var url = ResolveUrl(
+            $"{DownloadBase}/{Uri.EscapeDataString(tag)}/manifest-v{Uri.EscapeDataString(version)}.json",
+            MirrorUrl);
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            using var response = await _http.GetAsync(url, timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _log.Warn("Update", $"文件清单不可用：{version}（HTTP {(int)response.StatusCode}）");
+                return null;
+            }
+
+            var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            var manifest = JsonSerializer.Deserialize<ReleaseManifest>(json, JsonOptions);
+            if (manifest is null
+                || string.IsNullOrWhiteSpace(manifest.Version)
+                || !string.Equals(manifest.Version.Trim(), version, StringComparison.OrdinalIgnoreCase))
+            {
+                _log.Warn("Update", $"文件清单版本不匹配：{version}");
+                return null;
+            }
+
+            return manifest;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _log.Warn("Update", $"读取文件清单超时：{version}");
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.Warn("Update", $"读取文件清单失败：{version}（{ex.Message}）");
+            return null;
+        }
     }
 
     private static void ValidatePatchPackage(string zipPath, UpdatePlan plan)
@@ -496,7 +607,8 @@ public sealed class UpdateService
         [string]$WorkDir,
         [string]$Package,
         [string]$Mode,
-        [string]$RestartExe
+        [string]$RestartExe,
+        [string]$DeleteList = ''
     )
 
     $ErrorActionPreference = 'Stop'
@@ -593,6 +705,21 @@ public sealed class UpdateService
             }
         }
 
+        if ($Mode -ne 'patch' -and -not [string]::IsNullOrWhiteSpace($DeleteList) -and (Test-Path -LiteralPath $DeleteList -PathType Leaf)) {
+            $deleteManifest = Get-Content -LiteralPath $DeleteList -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($d in @($deleteManifest.delete)) {
+                $rel = [string]$d
+                if ([string]::IsNullOrWhiteSpace($rel)) { continue }
+                if (-not (Test-SafeRelativePath $rel)) { throw "Unsafe delete path: $rel" }
+                $deletePaths.Add($rel)
+            }
+        }
+
+        $targetSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($item in $targets) {
+            [void]$targetSet.Add(([string]$item.Relative).Replace('\', '/'))
+        }
+
         New-Item -ItemType Directory -Force -Path $backup | Out-Null
 
         foreach ($item in $targets) {
@@ -612,9 +739,14 @@ public sealed class UpdateService
         }
 
         foreach ($rel in $deletePaths) {
-            $dest = Resolve-TargetPath $appDirFull ($rel.Replace('/', '\'))
+            $normalized = $rel.Replace('\', '/')
+            if ($targetSet.Contains($normalized)) {
+                Write-UpdateLog ("skip delete (in package): " + $rel)
+                continue
+            }
+            $dest = Resolve-TargetPath $appDirFull ($normalized.Replace('/', '\'))
             if (Test-Path -LiteralPath $dest -PathType Leaf) {
-                $backupDest = Resolve-TargetPath $backup ($rel.Replace('/', '\'))
+                $backupDest = Resolve-TargetPath $backup ($normalized.Replace('/', '\'))
                 $backupDir = Split-Path -Parent $backupDest
                 if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Force -Path $backupDir | Out-Null }
                 Copy-Item -LiteralPath $dest -Destination $backupDest -Force

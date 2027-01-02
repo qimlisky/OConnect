@@ -43,10 +43,22 @@ public sealed class PatchFileInfo
     public string Sha256 { get; set; } = string.Empty;
 }
 
+/// <summary>Release 资产里的 <c>manifest-vX.Y.Z.json</c>：某个版本完整包的文件清单。</summary>
+public sealed class ReleaseManifest
+{
+    public string Version { get; set; } = string.Empty;
+
+    public List<PatchFileInfo> Files { get; set; } = new();
+}
+
 /// <summary>一次更新检查的结果：当前版本、目标版本、选中了增量包还是完整包。</summary>
 public sealed record UpdatePlan(
     string CurrentVersion,
     string Version,
     UpdateAssetInfo Asset,
     bool IsPatch,
-    string DownloadUrl);
+    string DownloadUrl)
+{
+    /// <summary>完整包更新时要清理的旧文件（当前版本清单有、目标版本清单没有）。</summary>
+    public List<string> FullDeletePaths { get; } = new();
+}
