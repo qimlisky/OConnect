@@ -74,9 +74,9 @@ dotnet build .\OHelper.Wpf.sln -c Release
 
 - **运行目录**：`src\OHelper.Wpf\bin\Release\net10.0-windows\`（其中包含 `data\`、`tools\`、`third_party\` 等）。只编 `OHelper.Core` 只会更新 `src\OHelper.Core\bin\...`，**不会**更新运行目录；要让改动生效，必须构建或发布 `OHelper.Wpf` 项目（它会通过 `ProjectReference` 连带构建 Core），也可以直接构建整个 `OHelper.Wpf.sln` 的 Release 配置。Debug 只输出到 `bin\Debug\...`，用于临时调试，不是日常运行目录。
 - 编之前先把 OHelper 完全退出，否则 DLL 被占用，复制阶段失败（`PRI210 / 0x800704c8`）。
-- 启动后看日志里的 `[App] Core DLL：… | 时间 | 版本`：时间不是本次构建时间，说明跑的还是旧 DLL。
+- 启动后看日志里的 `[App] 启动 OHelper WPF vX.Y.Z.0（.NET …）`（`AppHost.cs` 启动处输出，版本号来自 `OHelper.Core` 程序集）：版本号要和本次 `Directory.Build.props` 的 `<Version>` 一致，对不上说明跑的还是旧包。
 - **Windows SDK 投影程序集**：`OHelper.Wpf.csproj` 通过 `HintPath` 直接引用 NuGet 缓存中的 `Microsoft.Windows.SDK.NET.Ref 10.0.19041.87`（`Microsoft.Windows.SDK.NET.dll`、`WinRT.Runtime.dll`），不是 `PackageReference`，`dotnet restore` 不会自动拉取。新机器首次构建前要先把它解压到全局 NuGet 缓存的 `microsoft.windows.sdk.net.ref\10.0.19041.87\` 目录（需包含 `lib\net9.0\` 下的两个 dll）。可用 `dotnet nuget locals global-packages --list` 确认实际缓存目录，也可通过 MSBuild 属性 `WindowsSdkNetRefDir` 指向包含这两个 DLL 的其他目录；`release.yml` 的“准备原生依赖”步骤会自动处理默认缓存目录。缺了会先报 MSB3245 警告，随后因找不到 WinRT 类型而编译失败。
-- **scrcpy**：不在仓库内。`OHelper.Wpf.csproj` 在 `..\..\..\tools\scrcpy\scrcpy.exe` 存在时把它复制到输出目录 `tools\scrcpy\`（相对于 `src\OHelper.Wpf` 的仓库上级目录，例如仓库在 `D:\Oppo-Connect\wpf` 时对应 `D:\Oppo-Connect\tools\scrcpy`）。缺失不会导致编译失败，但依赖 scrcpy 的设备/应用投屏功能不可用；新机器需自行准备。
+- **scrcpy**：不在仓库内。`OHelper.Wpf.csproj` 在 `..\..\..\tools\scrcpy\scrcpy.exe` 存在时把它复制到输出目录 `tools\scrcpy\`（相对 `src\OHelper.Wpf` 往上三级的仓库上级目录，即 `wpf` 仓库所在目录的上一级下的 `tools\scrcpy\scrcpy.exe`）。缺失不会导致编译失败，但依赖 scrcpy 的设备/应用投屏功能不可用；新机器需自行准备。
 - `third_party\ffmpeg` 与 `third_party\libheif` 不进库，缺了不报编译错、只在运行时报加载失败
   （恢复办法见 [`../third_party/README.md`](../third_party/README.md)）。
 - **对 Agent 助手**：没有用户在当前对话明确授权时，不执行任何构建命令（`dotnet build/publish/run`、`msbuild`），不启动程序、不实机测试；只做静态检查并在交接里说明“未编译、未真机验证”。项目或会话规则另有要求时以项目规则为准。
@@ -170,7 +170,7 @@ Release 附件包括：
 
 ### 7.4 文件、路径与配置
 
-- 内部路径统一通过 `OHelper.Core.Infrastructure.AppPaths` 解析；耳机模块使用 `OHelper.Wpf.Earbuds.AppPaths`（定义在 `Earbuds/Support/AppMeta.cs`，只包一层 Core 的 `AppPaths`）。耳机模块是从独立应用 TwsController/VivoPodsCC 移植过来的，保留了独立配置文件名和旧路径迁移逻辑，因此暂时算存量例外，不要在其他地方再造第三套。**重新审视时机**：耳机模块下次大改或独立配置格式升级时，评估把它的路径/日志统一到 Core 的 `AppPaths`，或者明确拆成准独立模块并写清自己的路径边界。用户设置的下载/共享目录允许任意合法路径，但读取和写入前先规范化（`Path.GetFullPath`）并处理目录不存在。
+- 内部路径统一通过 `OHelper.Core.Infrastructure.AppPaths` 解析；耳机模块使用 `OHelper.Wpf.Earbuds.AppPaths`（定义在 `Earbuds/Support/AppMeta.cs`，只包一层 Core 的 `AppPaths`）。耳机模块是从独立应用 TwsController/VivoPodsCC 移植过来的，保留了独立配置文件名和旧路径迁移逻辑，因此暂时算存量例外，不要在其他地方再造第三套。**重新审视时机**：耳机模块下次大改或独立配置格式升级时，评估把它的路径/日志统一到 Core 的 `AppPaths`，或者明确拆成准独立模块并写清自己的路径边界。用户设置的下载目录允许任意合法路径，但读取和写入前先规范化（`Path.GetFullPath`）并处理目录不存在。
 - 远程文件名、剪贴板内容、命令行参数、更新清单等外来输入不可信：去掉路径分隔符/盘符/`..`，过滤 Windows 保留名（CON、PRN、AUX、NUL、COM1…），拒绝越出目标根目录的路径。
 - 默认不覆盖用户文件，生成唯一文件名（例如追加序号）；配置、缓存、迁移和自更新等程序自己管理的文件允许原子替换；自更新只在程序安装目录内替换文件，绝不碰 `data`。
 - 配置、索引等小文件写盘走现有 `AtomicFile` 或“同目录临时文件 + 替换”，避免写到一半损坏；写失败要保留旧文件。
